@@ -4,7 +4,7 @@ The same function serves the real forecast (target = next year) and the replay u
 import numpy as np
 from sklearn.linear_model import LogisticRegression
 
-from . import forecast, ratings, season_stats, simulate
+from . import forecast, ratings, season_stats, simulate, stage_blend
 
 
 def cut(data, before):
@@ -36,6 +36,7 @@ DOUBLE_ELIM_FROM = simulate.DOUBLE_ELIM_FROM   # playoff format the simulator us
 SEEDED_MARGIN = 5e-4     # match log loss (selected seeded vs selected unseeded rating model, on the held-out seasons)
 TREND2_MARGIN = 5e-4     # RMSE, in standard deviations of team strength
 TREND3_MARGIN = 2e-3     # RMSE; larger than TREND2_MARGIN because v3 carries many more inputs
+STAGE_MARGIN = 5e-4      # match log loss (season-stage blend vs the selected rating model, on the held-out seasons)
 SD2_MARGIN = 5e-3        # log score of the forecast spread (nats per team-season)
 
 
@@ -73,6 +74,7 @@ def build_forecast(data, target, rules, nsims=400, log=print, use_schedules=True
     # candidates; they drive the forecasts only if the best selection with them beats the unseeded one on the
     # held-out seasons by SEEDED_MARGIN, but they are listed on the Model page either way.
     seeded_info = {"used": False}
+    all_preds = sel["preds"]
     if len(played) > 6:
         z0 = forecast.zscores(ratings.selected_strengths(sel), sel["counts"])
         seeds = forecast.preseason_seeds(z0, sel["counts"], data.get("rookie", {}))
@@ -80,11 +82,22 @@ def build_forecast(data, target, rules, nsims=400, log=print, use_schedules=True
         base_ll = next(r["test_logloss"] for r in sel["board"] if r["selected"])
         seed_ll = next(r["test_logloss"] for r in sel_s["board"] if r["selected"])
         seeded_info = {"used": bool(seed_ll < base_ll - SEEDED_MARGIN), "test_logloss_unseeded": base_ll, "test_logloss_seeded": seed_ll}
+        all_preds = sel_s["preds"]                     # unseeded and seeded models together
         if seeded_info["used"]:
             sel = sel_s
         else:
             sel["board"] = sorted(sel["board"] + [{**r, "selected": False} for r in sel_s["board"] if r["model"].endswith("_seeded")], key=lambda r: r["test_logloss"])
         log(f"[{target}] seeded rating models: unseeded {base_ll:.4f} vs seeded {seed_ll:.4f} -> {'USED' if seeded_info['used'] else 'not used'}")
+    # NEW: season-stage blend of every rating model. It changes in-season match odds only (not team strengths), and
+    # only if it beats the selected rating model on the held-out seasons.
+    stage = stage_blend.build(train, all_preds, test_years)
+    if stage:
+        row = next(r for r in sel["board"] if r["selected"])
+        stage["baseline_logloss"] = row["test_logloss"]
+        stage["used"] = bool(stage["test"]["logloss"] < row["test_logloss"] - STAGE_MARGIN)
+        sel["stage"] = stage
+        log(f"[{target}] season-stage blend: {stage['test']['logloss']:.4f} vs {row['test_logloss']:.4f} -> "
+            f"{'USED' if stage['used'] else 'not used'}")
     end_strength, counts = ratings.selected_strengths(sel), sel["counts"]
     z = forecast.zscores(end_strength, counts)
     pct = forecast.percentiles(z, counts)
@@ -127,7 +140,7 @@ def build_forecast(data, target, rules, nsims=400, log=print, use_schedules=True
     return {"target": target, "train": train, "played": played, "test_years": test_years, "sel": sel,
             "end_strength": end_strength, "counts": counts, "z": z, "pct": pct, "fb": fb, "blend_w": w, "fc": fc,
             "trend_used": trend, "sd_used": "sd2" if use_sd2 else "analog", "seeded": seeded_info,
-            "rookie_prior": rk_prior, "beta": beta, "tevents": tevents, "strengths": strengths, "n_prior": n_prior,
+            "all_preds": all_preds, "rookie_prior": rk_prior, "beta": beta, "tevents": tevents, "strengths": strengths, "n_prior": n_prior,
             "sched": sched, "season": season}
 
 

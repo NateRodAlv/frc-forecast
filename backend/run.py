@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from frc import forecast, insights, pipeline, ratings, score  # noqa: E402
+from frc import forecast, insights, pipeline, ratings, score, stage_blend  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "site" / "data"
@@ -111,7 +111,8 @@ def replay_fingerprint(y, data, rules, nsims, main):
                             default=str).encode())
     h.update(json.dumps([sorted((data.get("rookie") or {}).items())], default=str).encode())
     h.update(json.dumps([main["sel"].get("selected"), sorted((t, round(v, 9)) for t, v in main["z"].get(y, {}).items()),
-                         sorted(main["counts"].get(y, {}).items())], default=str).encode())
+                         sorted(main["counts"].get(y, {}).items()),
+                         [[r["model"], r.get("params")] for r in main["sel"].get("board", [])]], default=str).encode())
     return h.hexdigest()
 
 
@@ -156,6 +157,7 @@ def make_scorecard(rep, data, main, rules):
             "forecasters": insights.score_forecasters(rep["fc"], rep["fb"], main["z"].get(year, {}),
                                                       main["counts"].get(year, {}), rep["trend_used"]),
             "tiers": insights.score_tiers(year, rep["fc"], main["z"].get(year, {}), main["counts"].get(year, {}), data),
+            "inseason_models": insights.score_inseason(year, rep["sel"], main["all_preds"], stage_blend.stage_features(data)),
             "points": insights.score_points(year, data, rep["fc"], insights.points_scale(rep["train"], rep["z"], rep["played"][-1]))}
 
 
@@ -322,7 +324,9 @@ def main():
                 "country": e.get("country"), "n_teams": len(data["event_teams"].get(e["key"], [])),
                 "has_schedule": e["key"] in sched, "sim": season["events"].get(e["key"])}
                for e in data["events"] if e["year"] >= (cur_year or a.target_year)]
-    meta = {"generated": dt.datetime.now(dt.timezone.utc).isoformat(), "target_year": a.target_year, "double_elim_from": pipeline.DOUBLE_ELIM_FROM,
+    stage = sel.get("stage")
+    meta = {"stage_blend": ({"used": stage["used"], "baseline_logloss": stage["baseline_logloss"], **stage["test"]} if stage else None),
+            "generated": dt.datetime.now(dt.timezone.utc).isoformat(), "target_year": a.target_year, "double_elim_from": pipeline.DOUBLE_ELIM_FROM,
             "synthetic": a.synthetic, "best_rating_model": model_label, "selected_model": selected,
             "rating_leaderboard": [{**r, "new": "_seeded" in r["model"] or any("_seeded" in m["model"] for m in r.get("members", []))}
                                    for r in sel["board"]],

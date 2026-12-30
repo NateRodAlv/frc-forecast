@@ -1,7 +1,7 @@
 """Plain-language numbers for the site: team tiers, expected points, and the scorecard checks for both."""
 import numpy as np
 
-from . import forecast, score, simulate
+from . import forecast, ratings, score, simulate, stage_blend
 
 # (key, label, share of teams at or above this tier). Based on the rank of the preseason forecast.
 TIERS = [("elite", "Elite", 0.05), ("contender", "Contender", 0.20), ("solid", "Solid", 0.50), ("developing", "Developing", 1.0)]
@@ -140,6 +140,23 @@ def score_points(year, data, fc, scale):
             "mae_average": float(np.mean(np.abs(actual - 1.0)))}
 
 
+def score_inseason(year, rep_sel, preds, feats):
+    """In-season match odds for one replayed season: the blends are the ones fitted by the replay (seasons before
+    `year` only), applied to each rating model's before-the-match probabilities for that season."""
+    stage = rep_sel.get("stage")
+    if not stage:
+        return None
+    s = rep_sel["selected"]
+    used = [s["name"]] if s["kind"] == "single" else [m["model"] for m in s["members"]]
+    keys = [k for k, v in feats.items() if v[0] == year and v[1] is not None]
+    if len(keys) < 100 or any(n not in preds for n in set(used) | set(stage["members"])):
+        return None
+    y = np.array([feats[k][1] for k in keys])
+    base = np.array([ratings.selected_match_p({"selected": s, "preds": preds}, k) or 0.5 for k in keys], float)
+    return {"n": len(keys), "used": bool(stage["used"]), "current": stage_blend.metrics(base, y),
+            "stage": stage_blend.metrics(stage_blend.apply(stage, preds, keys, feats), y)}
+
+
 def pool(replays):
     """Pool the three checks above across replayed seasons (weighted by cases)."""
     out = {}
@@ -162,6 +179,17 @@ def pool(replays):
             rows.append({"key": key, "label": label, "n": n,
                          **{k: sum(p["n"] * p[k] for p in parts) / n for k in ("top20", "above_avg", "won_event")}})
     out["tiers"] = rows or None
+    ins = [r["inseason_models"] for r in replays if r.get("inseason_models")]
+    if ins:
+        n = sum(i["n"] for i in ins)
+        out["inseason_models"] = {"n": n, "seasons": len(ins), "used_seasons": sum(i["used"] for i in ins),
+                                  **{m: {k: sum(i["n"] * i[m][k] for i in ins) / n for k in ("logloss", "brier", "acc")}
+                                     for m in ("current", "stage")},
+                                  # what the site would really have shown: the blend only in seasons where it passed
+                                  "as_used": {k: sum(i["n"] * i["stage" if i["used"] else "current"][k] for i in ins) / n
+                                              for k in ("logloss", "brier", "acc")}}
+    else:
+        out["inseason_models"] = None
     ps = [r["points"] for r in replays if r.get("points")]
     n = sum(p["n"] for p in ps)
     out["points"] = {"n": n, "seasons": len(ps), **{k: sum(p["n"] * p[k] for p in ps) / n for k in ("mae", "mae_average")}} if ps else None

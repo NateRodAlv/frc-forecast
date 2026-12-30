@@ -122,3 +122,23 @@ rescaling event odds (none moved event log loss beyond noise); ratings from seve
 neural net; adding championship matches to the ratings (tiny, mixed).
 
 New data fetched: event awards (one extra TBA request per event, ETag-cached).
+
+## 7. Season-stage blend (in-season match odds)
+
+Same data as section 6. A logistic blend of every rating model whose weights vary with matches played this season, at
+this event, and playoff vs qualification. Version chosen on 2009-14, checked on 2015-19 (weights always fitted on
+earlier seasons).
+
+| 2015-19 held out | Current ensemble | Season-stage blend |
+|---|---|---|
+| Match log loss | 0.5507 | **0.5458** (better in all 5 seasons) |
+| Accuracy | 72.04% | 72.10% (no real change) |
+
+So it gives better-calibrated odds, not more correct picks. Also tried: all models with fixed weights (0.5483), boosted
+trees on the model outputs (no better than the linear version). Not yet checked on 2022-26; used only if it wins the
+live backtest by `pipeline.STAGE_MARGIN`.
+
+Weights are refitted on all earlier seasons once the blend passes its test. In the full pipeline replay (2008-2018) it
+beat the current ensemble in all 7 seasons where it was used; pooled over all 11 scored seasons, match log loss was
+0.5537 -> 0.5497 as used (accuracy 71.7% -> 71.9%). It was blocked in 2008-11; note that 2008 and 2010 would have been
+worse with it, which is what the gate is for.

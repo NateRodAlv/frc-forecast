@@ -386,6 +386,10 @@ function viewModel() {
       m.seeded_rating_models && m.seeded_rating_models.test_logloss_seeded != null ? h("p", { class: "muted small" }, h("span", { class: "badge" }, "NEW"), `*_seeded models start every season from a preseason forecast (made only from earlier seasons) instead of just shrinking last season's rating. They are separate models listed next to the originals, and they drive the forecasts only if the best selection with them beats the best without them (${m.seeded_rating_models.test_logloss_unseeded.toFixed(4)} without → ${m.seeded_rating_models.test_logloss_seeded.toFixed(4)} with: `, h("b", {}, m.seeded_rating_models.used ? "in use" : "not in use"), ").") : null,
       table([{ label: "Model", left: true, render: (r) => h("span", {}, r.new ? h("span", { class: "badge" }, "NEW") : null, r.model) }, { label: "Log loss", render: (r) => r.test_logloss.toFixed(4) }, { label: "Brier", render: (r) => r.test_brier.toFixed(4) },
         { label: "Accuracy", render: (r) => pct(r.test_acc) }, { label: "Matches", render: (r) => r.test_matches }, { label: "Used", render: (r) => (r.selected ? "✓" : "") }], m.rating_leaderboard)),
+    m.stage_blend ? h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "1b. Match odds during the season"),
+      h("p", { class: "muted small" }, "The season-stage blend (NEW) combines every rating model and changes how much it trusts each one as teams play more matches. It only affects match odds during a season, not team strengths or preseason forecasts, and is used only if it beats the model above."),
+      table([{ label: "Method", left: true, render: (r) => label(r[0], r[1], r[2]) }, { label: "Log loss", render: (r) => r[3].toFixed(4) }],
+        [["Selected rating model", false, !m.stage_blend.used, m.stage_blend.baseline_logloss], ["Season-stage blend", true, m.stage_blend.used, m.stage_blend.logloss]])) : null,
     fb ? h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "2. Trajectory forecaster vs. baselines"),
       h("p", { class: "muted small" }, `Predicting each team's next-season strength, tested on ${fb.years.join(", ")} using only earlier seasons. RMSE in standard deviations; lower is better.`),
       table([{ label: "Method", left: true, render: (r) => label(r[0], r[1], r[2]) }, { label: "RMSE", render: (r) => r[3].toFixed(3) }, { label: "MAE", render: (r) => (r[4] == null ? "–" : r[4].toFixed(3)) }],
@@ -455,7 +459,7 @@ const TUNING = { in_sample: ["in-sample", "Settings were tuned using this season
 function replayView(r) {
   const ns = r.not_scored || {};
   const parts = [h("p", { class: "muted" }, `Run as if it were the ${r.year} preseason: trained only on seasons through ${r.trained_through} (${r.history_seasons ?? "?"} seasons; model: ${r.rating_model}; analog weight ${r.analog_weight}), no ${r.year} match results, random qualification schedules.`)];
-  const one = { forecasters: r.forecasters && r.forecasters.map((x) => ({ ...x, seasons: 1, used_seasons: x.used ? 1 : 0 })), tiers: r.tiers, points: r.points };
+  const one = { forecasters: r.forecasters && r.forecasters.map((x) => ({ ...x, seasons: 1, used_seasons: x.used ? 1 : 0 })), tiers: r.tiers, points: r.points, inseason_models: r.inseason_models && { ...r.inseason_models, seasons: 1, used_seasons: r.inseason_models.used ? 1 : 0 } };
   parts.push(...insightCards(one));
   if (r.strength) parts.push(strengthCard(r.strength, `Forecast ${r.year} rating vs. the rating each team actually earned (teams with 8+ matches; rating = sd above the season average). Lower error is better.`));
   if (r.matches) parts.push(matchCard(r.matches));
@@ -507,7 +511,16 @@ function pointsCard(p) {
     h("div", { class: "grid" }, stat("Using expected points", pct(p.mae, 1), `${p.n.toLocaleString()} alliance scores`), stat("Guessing the average every time", pct(p.mae_average, 1), "baseline; lower is better")));
 }
 
-const insightCards = (x) => [x.forecasters ? forecasterCard(x.forecasters) : null, x.tiers ? tierCard(x.tiers) : null, x.points ? pointsCard(x.points) : null].filter(Boolean);
+function inseasonCard(x) {
+  const rows = [["Current rating blend", false, x.current], ["Season-stage blend", true, x.stage]];
+  if (x.as_used) rows.push(["What the site would have used (new blend only when it passed its test)", false, x.as_used]);
+  return chartCard("Match predictions during the season", `How the two ways of setting in-season match odds compare on ${x.n.toLocaleString()} matches. Log loss measures how good the percentages are (lower is better); accuracy is how often the favourite won.`,
+    table([{ label: "Method", left: true, render: (r) => h("span", {}, r[1] ? h("span", { class: "badge" }, "NEW") : null, r[0]) }, { label: "Log loss", render: (r) => r[2].logloss.toFixed(4) },
+      { label: "Brier", render: (r) => r[2].brier.toFixed(4) }, { label: "Accuracy", render: (r) => pct(r[2].acc) }], rows),
+    h("p", { class: "muted small" }, x.seasons > 1 ? `The new blend passed the test to be used in ${x.used_seasons} of ${x.seasons} replayed seasons.` : x.used_seasons ? "The new blend was in use for this season." : "The new blend was not in use for this season."));
+}
+
+const insightCards = (x) => [x.inseason_models ? inseasonCard(x.inseason_models) : null, x.forecasters ? forecasterCard(x.forecasters) : null, x.tiers ? tierCard(x.tiers) : null, x.points ? pointsCard(x.points) : null].filter(Boolean);
 
 function pooledView(p) {
   const out = [h("h2", {}, `All replayed seasons combined (${yrs(p.seasons)})`),

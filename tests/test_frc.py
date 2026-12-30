@@ -3,7 +3,7 @@ import json, math, sys
 from pathlib import Path
 import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-from frc import forecast, insights, pipeline, ratings, season_stats, simulate, synth
+from frc import forecast, insights, pipeline, ratings, season_stats, simulate, stage_blend, synth
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -467,3 +467,29 @@ def test_tiers_and_expected_points():
     assert strong["total"] > weak["total"] + 10
     assert abs(strong["total"] - sum(strong[k] for k in ("qual", "alliance", "playoff", "awards"))) < 0.11
     assert insights.match_points({"base": 10.0, "per_z": 5.0}, -9) == 0.0 and insights.match_points(None, 1.0) is None
+
+
+def test_stage_blend_is_causal_symmetric_and_only_changes_match_odds():
+    d = synth.make_dataset(n_teams=300, years=range(2021, 2027), seed=9)
+    preds = {}
+    for name in ("elo", "epa"):
+        rec = {}
+        ratings.run(ratings.MODELS[name](), d, on_match=lambda y, e, m, p, rec=rec: rec.__setitem__(m["key"], p))
+        preds[name] = rec
+    model = stage_blend.build(d, preds, [2025, 2026])
+    assert model["test"]["logloss"] < math.log(2)
+    feats = stage_blend.stage_features(d)
+    keys = list(feats)[:200]
+    swapped = {n: {k: 1 - p for k, p in v.items()} for n, v in preds.items()}
+    assert np.allclose(stage_blend.apply(model, preds, keys, feats) + stage_blend.apply(model, swapped, keys, feats), 1.0)
+    # weights are fitted before the test seasons: flipping those results must not change them
+    for e in d["events"]:
+        if e["year"] >= 2025:
+            for m in d["matches"][e["key"]]:
+                m["rs"], m["bs"] = m["bs"], m["rs"]
+    assert np.allclose(stage_blend.build(d, preds, [2025, 2026])["gate_weights"], model["gate_weights"])
+    sel = {"selected": {"kind": "single", "name": "elo"}, "preds": preds, "stage": {**model, "used": False}}
+    k = keys[-1]
+    assert ratings.selected_match_p(sel, k) == preds["elo"][k]
+    sel["stage"]["used"] = True
+    assert ratings.selected_match_p(sel, k) == model["preds"][k]

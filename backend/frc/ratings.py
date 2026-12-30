@@ -630,6 +630,9 @@ def selected_strengths(sel):
 
 
 def selected_match_p(sel, key):
+    stage = sel.get("stage")
+    if stage and stage.get("used") and key in stage["preds"]:     # NEW season-stage blend, when it won the backtest
+        return stage["preds"][key]
     s, preds = sel["selected"], sel["preds"]
     if s["kind"] == "single":
         return preds[s["name"]].get(key)
