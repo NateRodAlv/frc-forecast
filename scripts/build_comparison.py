@@ -472,11 +472,10 @@ def write_match_csv(rows, path):
         writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS)
         writer.writeheader()
         for row in rows:
-            writer.writerow({
-                **row,
-                "red_teams": " ".join(map(str, row["red_teams"])),
-                "blue_teams": " ".join(map(str, row["blue_teams"])),
-            })
+            output = {field: row.get(field) for field in CSV_FIELDS}
+            output["red_teams"] = " ".join(map(str, row["red_teams"]))
+            output["blue_teams"] = " ".join(map(str, row["blue_teams"]))
+            writer.writerow(output)
 
 
 def main():
