@@ -56,6 +56,18 @@ which seasons are clean ("Tuning" column). Replay uses the actual event rosters 
 preseason); "made Worlds / DCMP" is judged by attendance, which ignores declines and waitlist moves; forecasts do **not** yet
 update as the target season is played.
 
+## Model comparison tab
+
+The Comparison tab is rebuilt by the same GitHub Actions workflow that refreshes the site. It replays the latest
+three completed seasons, exports each model's probability before every match, and joins those predictions to
+Statbotics EPA by exact match key. The leaderboard uses only the shared matches with matching alliance rosters
+and results; it reports accuracy, Brier score, log loss, calibration, qualification / playoff splits, and
+event-clustered confidence intervals. Historical Statbotics API pages and FRC replay predictions are cached
+between Actions runs to avoid repeatedly downloading or rebuilding unchanged seasons.
+
+The test is a pre-match, in-season comparison, not a preseason-only comparison. A difference whose paired
+95% confidence interval spans zero is reported as not clearly separated.
+
 ## Experimental models (marked NEW on the Model page)
 New variants are added **beside** the originals, never in place of them: both appear in the Model tab's tables and the
 original stays selectable. A NEW model only drives the forecasts when it beats the original on the same walk-forward seasons by a margin
