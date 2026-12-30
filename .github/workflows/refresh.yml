@@ -64,6 +64,8 @@ jobs:
           path: |
             data/cache
             data/replay_cache
+            data/statbotics_cache
+            data/comparison_cache
           key: tba-cache-${{ github.run_id }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
