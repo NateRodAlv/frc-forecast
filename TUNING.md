@@ -98,3 +98,27 @@ alliances are formed and combined is the next thing to look at.
   ratings. Every season's seed uses only earlier seasons (tested). The first build after this change takes longer
   (~1.5x on the rating step, and replay caches rebuild).
 * The next real build re-measures everything on the live data; the gates decide what drives the forecasts.
+
+## 6. Trend v3 (season detail) - tested on the official TBA CSV dumps, 2002-2019
+
+Data: github.com/the-blue-alliance/the-blue-alliance-data (stops at 2019, so **2022-26 has not been checked**).
+Event types were inferred and event order is approximate before 2014. Choices were made on 2009-14; 2015-19 was
+held out.
+
+Trend v3 adds to v2: events attended, last / best / mean single-event rating against the season rating, form change
+between events, playoff, finals and event-win history, championship attendance, win rate, and judged awards.
+
+| Check (held out 2015-19) | Trend v2 | Trend v3 |
+|---|---|---|
+| Next-season strength RMSE (forecaster alone, before the analog blend) | 0.7068 | **0.700** |
+| Preseason qualification match log loss / accuracy | 0.5989 / 67.5% | **0.5962 / 67.8%** |
+| Event winner log loss (4 scored seasons; 2015 has no comparable bracket) | 0.2254 | **0.2240** |
+| Event finalist log loss | 0.3582 | **0.3566** |
+
+The gains are small but had the same sign in every held-out season for strength and event odds.
+
+Tried and not adopted: simulator sharpness, beta, pick noise, spread scale, weighting an alliance's best robot, and
+rescaling event odds (none moved event log loss beyond noise); ratings from several rating models as inputs; a small
+neural net; adding championship matches to the ratings (tiny, mixed).
+
+New data fetched: event awards (one extra TBA request per event, ETag-cached).

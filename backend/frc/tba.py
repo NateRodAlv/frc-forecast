@@ -107,7 +107,7 @@ class TBA:
 
     def event_awards(self, ev_key):
         return [{"type": a["award_type"], "name": a["name"],
-                 "teams": [n for n in (tnum(r["team_key"]) for r in a["recipient_list"] if r.get("team_key")) if n is not None]}
+                 "teams": [n for n in (tnum(r["team_key"]) for r in (a.get("recipient_list") or []) if r.get("team_key")) if n is not None]}
                 for a in (self.get(f"/event/{ev_key}/awards") or [])]
 
     def teams_year(self, year):

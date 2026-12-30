@@ -35,6 +35,53 @@ async function load() {
   if (warn.length) { const b = document.getElementById("banner"); b.hidden = false; b.textContent = warn.join("  •  "); }
 }
 
+// ---------- plain-language helpers and charts (NEW)
+const TIER_TEXT = { elite: "Top 5% of teams in the forecast", contender: "Top 20% of teams in the forecast", solid: "Top half of teams in the forecast", developing: "Bottom half of teams in the forecast" };
+const tierName = (k) => ((S.meta.tiers || []).find((x) => x.key === k) || {}).label || "–";
+const tierBadge = (k) => (k ? h("span", { class: "tier " + k, title: TIER_TEXT[k] || "" }, tierName(k)) : "–");
+const PARTS = [["qual", "Qualification ranking"], ["alliance", "Alliance selection"], ["playoff", "Playoffs"], ["awards", "Awards"]];
+const teamLabel = (n) => h("span", {}, teamLink(n), " ", h("span", { class: "muted small" }, tname(n)));
+const chartCard = (title, help, ...body) => h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, title), help ? h("p", { class: "muted small" }, help) : null, ...body);
+
+// horizontal bars, one series. rows: [{label (node), value, tip}]
+function barChart(rows, fmt, max) {
+  const top = max || Math.max(...rows.map((r) => r.value), 1e-9);
+  return h("div", { class: "chart" }, rows.map((r) => h("div", { class: "crow", title: r.tip || "" },
+    h("div", { class: "clabel" }, r.label),
+    h("div", { class: "ctrack" }, h("div", { class: "cfill", style: `width:${(100 * Math.max(0, r.value)) / top}%` })),
+    h("div", { class: "cval" }, fmt(r.value)))));
+}
+
+// stacked bars: where a team's expected points come from
+function pointsChart(rows) {
+  const top = Math.max(...rows.map((r) => r.total), 1e-9);
+  return h("div", {},
+    h("div", { class: "legend" }, PARTS.map(([k, name]) => h("span", {}, h("i", { class: "sw " + k }), name))),
+    h("div", { class: "chart" }, rows.map((r) => h("div", { class: "crow" },
+      h("div", { class: "clabel" }, r.label),
+      h("div", { class: "ctrack" }, h("div", { class: "cstack", style: `width:${(100 * r.total) / top}%` },
+        PARTS.map(([k, name]) => (r[k] > 0 ? h("div", { class: "seg " + k, style: `flex:${r[k]} 1 0`, title: `${name}: ${r[k].toFixed(1)} pts` }) : null)))),
+      h("div", { class: "cval" }, r.total.toFixed(1))))));
+}
+
+// dot = forecast strength, line = likely range (8 times in 10). 0 = average team.
+function rangeChart(rows) {
+  const lo = Math.min(-1, ...rows.map((r) => r.lo)), hi = Math.max(1, ...rows.map((r) => r.hi));
+  const at = (v) => (100 * (v - lo)) / (hi - lo);
+  return h("div", { class: "chart" }, rows.map((r) => h("div", { class: "crow", title: `Forecast ${fx(r.mean)}, likely range ${fx(r.lo)} to ${fx(r.hi)}` },
+    h("div", { class: "clabel" }, r.label),
+    h("div", { class: "ctrack range" },
+      h("div", { class: "zero", style: `left:${at(0)}%` }),
+      h("div", { class: "whisker", style: `left:${at(r.lo)}%;width:${at(r.hi) - at(r.lo)}%` }),
+      h("div", { class: "dot", style: `left:${at(r.mean)}%` })),
+    h("div", { class: "cval" }, fx(r.mean, 1)))));
+}
+
+const teamRange = (n) => {
+  const f = S.byNum[n] && S.byNum[n].forecast;
+  return f ? { label: teamLabel(n), mean: f.mean, lo: f.mean - 1.2816 * f.sd, hi: f.mean + 1.2816 * f.sd } : null;
+};
+
 // ---------- views
 function table(cols, rows, opts = {}) {
   const sortState = opts.sort;
@@ -63,6 +110,7 @@ function viewRankings() {
   const rerender = () => draw();
   let rows = S.teams.filter((t) => !q || String(t.team).includes(q) || (t.name || "").toLowerCase().includes(q));
   const keyf = { rank: (t) => t.rank, team: (t) => t.team, mean: (t) => t.forecast.mean, now: (t) => t.z_now ?? -9,
+    pts: (t) => t.exp_event?.total ?? -1, tier: (t) => -t.rank,
     delta: (t) => t.forecast.mean - (t.z_now ?? t.forecast.mean), dcmp: (t) => (t.adv.p_dcmp ?? t.adv.p_direct ?? -1), cmp: (t) => t.adv.p_cmp ?? -1 }[S.sort.key] || ((t) => t.rank);
   function draw() {
     rows = rows.slice().sort((a, b) => (keyf(a) - keyf(b)) * S.sort.dir);
@@ -70,16 +118,18 @@ function viewRankings() {
       { key: "rank", label: "#", defDir: 1, render: (t) => t.rank },
       { key: "team", label: "Team", left: true, defDir: 1, render: (t) => h("span", {}, teamLink(t.team), " ", h("span", { class: "muted small" }, t.name || "")) },
       { key: "mean", label: `${S.meta.target_year} forecast`, tip: "Predicted strength in standard deviations above the field average", render: (t) => `${fx(t.forecast.mean)} ± ${t.forecast.sd.toFixed(2)}` },
+      { key: "tier", label: "Level", render: (t) => tierBadge(t.tier) },
+      { key: "pts", label: "Pts/event", tip: "District-style ranking points expected at a typical event (age bonus not included)", render: (t) => (t.exp_event ? t.exp_event.total.toFixed(1) : "–") },
       { key: "now", label: "Last season", render: (t) => fx(t.z_now) },
       { key: "delta", label: "Δ", tip: "Forecast minus last season", render: (t) => { const d = t.forecast.mean - (t.z_now ?? t.forecast.mean); return h("span", { class: d > 0.05 ? "pos" : d < -0.05 ? "neg" : "" }, fx(d)); } },
-      { key: "flags", label: "Trend signals", left: true, cls: "flags", render: (t) => flagPills(t.forecast) },
-      { key: "dcmp", label: "District Champ / Direct", tip: "P(qualify for district championship) or P(direct Worlds spot at a regional)", render: (t) => pct(t.adv.p_dcmp ?? t.adv.p_direct) },
+      { key: "dcmp", label: "DCMP/Direct", tip: "P(qualify for district championship) or P(direct Worlds spot at a regional)", render: (t) => pct(t.adv.p_dcmp ?? t.adv.p_direct) },
       { key: "cmp", label: "Worlds", render: (t) => (t.adv.p_cmp != null ? bar(t.adv.p_cmp) : "–") },
+      { key: "flags", label: "Trend signals", left: true, cls: "flags rankflags", render: (t) => flagPills(t.forecast) },
     ];
     app.replaceChildren(h("h1", {}, `Team rankings — ${S.meta.target_year} forecast`),
       h("p", { class: "muted" }, "Strength is an end-of-season rating standardised within each year (0 = average team, +1 = one standard deviation better). ",
         "The forecast comes from the team's own history plus how teams with similar trajectories actually did."),
-      table(cols.slice(0, 8).filter((c) => c.key !== "flags" || true), rows.slice(0, 400), { sort: S.sort, rerender }),
+      table(cols, rows.slice(0, 400), { sort: S.sort, rerender }),
       rows.length > 400 ? h("p", { class: "muted small" }, `Showing 400 of ${rows.length}. Use search to find a team.`) : null);
   }
   draw();
@@ -100,7 +150,8 @@ function trajectoryChart(t) {
   const g = svg("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img", "aria-label": "Season rating history and forecast" });
   g.append(svg("line", { x1: P, x2: W - P, y1: y(0), y2: y(0), stroke: "var(--line)" }));
   g.append(svg("text", { x: 4, y: y(0) + 4 }, "avg"));
-  hist.forEach((p, i) => g.append(svg("text", { x: x(i), y: H - 8, "text-anchor": "middle" }, p[0])));
+  const step = Math.ceil(yrs.length / 9);   // thin the year labels so long histories stay readable
+  hist.forEach((p, i) => { if ((hist.length - i) % step === 0 && x(yrs.length - 1) - x(i) > 45) g.append(svg("text", { x: x(i), y: H - 8, "text-anchor": "middle" }, p[0])); });
   g.append(svg("text", { x: x(yrs.length - 1), y: H - 8, "text-anchor": "middle" }, S.meta.target_year + " (fc)"));
   if (hist.length) {
     g.append(svg("polyline", { points: hist.map((p, i) => `${x(i)},${y(p[1])}`).join(" "), fill: "none", stroke: "var(--accent)", "stroke-width": 2 }));
@@ -152,6 +203,20 @@ function miniPath(path, next) {
     svg("line", { x1: pts[pts.length - 2].split(",")[0], y1: pts[pts.length - 2].split(",")[1], x2: pts[pts.length - 1].split(",")[0], y2: pts[pts.length - 1].split(",")[1], stroke: next >= path[path.length - 1] ? "var(--up)" : "var(--down)", "stroke-width": 2 }));
 }
 
+function summary(t) {
+  const better = Math.round((100 * (S.teams.length - t.rank)) / Math.max(1, S.teams.length - 1));
+  const d = t.z_now == null ? null : t.forecast.mean - t.z_now;
+  const move = d == null ? "" : d > 0.25 ? " We expect them to do better than last season." : d < -0.25 ? " We expect them to slip from last season." : " We expect a season similar to their last one.";
+  const standing = t.rank === 1 ? "the strongest team in the field" : `stronger than about ${Math.min(99, better)}% of teams`;
+  return `For ${S.meta.target_year}, team ${t.team} is forecast to be ${standing}.${move}`;
+}
+
+// a median team and a top-5% team, as yardsticks on the points chart
+function benchmarks() {
+  const at = (share, label) => { const t = S.teams[Math.floor(share * (S.teams.length - 1))]; return t && t.exp_event ? { label: h("span", { class: "muted" }, label), ...t.exp_event } : null; };
+  return [at(0.5, "Middle team"), at(0.05, "Top-5% team")].filter(Boolean);
+}
+
 function viewTeam(n) {
   const t = S.byNum[n];
   if (!t) return app.replaceChildren(h("h1", {}, `Team ${n}`), h("p", { class: "muted" }, "Not in this model's data."));
@@ -159,12 +224,17 @@ function viewTeam(n) {
   const evs = S.events.filter((e) => e.sim && e.sim.teams[n]);
   app.replaceChildren(
     h("h1", {}, `Team ${n} ${t.name ? "· " + t.name : ""}`),
-    h("div", { class: "row" }, flagGroups(f), h("span", { class: "muted small" }, `Rank #${t.rank} of ${S.teams.length} · rookie year ${t.rookie_year ?? "?"}`)),
+    h("div", { class: "row" }, tierBadge(t.tier), flagGroups(f), h("span", { class: "muted small" }, `Rank #${t.rank} of ${S.teams.length} · rookie year ${t.rookie_year ?? "?"}`)),
+    h("p", {}, summary(t)),
     h("div", { class: "grid" },
+      t.exp_event ? stat("Expected points per event", t.exp_event.total.toFixed(1), "ranking points at a typical event (age bonus not included)") : null,
+      t.exp_match_pts != null && S.meta.points_scale ? stat("Expected points per match", t.exp_match_pts.toFixed(1), `this team's share of the alliance score, in ${S.meta.points_scale.year} game points`) : null,
       h("div", { class: "card stat" }, "Forecast strength", h("b", {}, fx(f.mean)), h("span", { class: "muted small" }, f.q10 != null ? `80% range ${fx(f.q10)} to ${fx(f.q90)}` : `± ${f.sd.toFixed(2)}`)),
       a.p_dcmp != null ? h("div", { class: "card stat" }, "District championship", h("b", {}, pct(a.p_dcmp)), h("span", { class: "muted small" }, `Exp. district pts ${a.exp_district_pts}`)) : null,
       a.p_direct != null ? h("div", { class: "card stat" }, "Direct Worlds (event win-type)", h("b", {}, pct(a.p_direct)), h("span", { class: "muted small" }, `Exp. regional pts ${a.exp_regional_pts}`)) : null,
       a.p_cmp != null ? h("div", { class: "card stat" }, "FIRST Championship", h("b", {}, pct(a.p_cmp)), h("span", { class: "muted small" }, a.district ? `${S.meta.districts[a.district]?.name || a.district} model` : "Regional model")) : null),
+    t.exp_event ? chartCard("Where the points come from", "Expected ranking points at a typical 40-team event, compared with a middle-of-the-pack team and a top-5% team.",
+      pointsChart([{ label: h("b", {}, `Team ${n}`), ...t.exp_event }, ...benchmarks()])) : null,
     h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "Trajectory"), trajectoryChart(t),
       h("p", { class: "muted small" }, "Rating = the model's strength for that season, standardised against every team that year (0 = season average). Hover a season for details. Dashed + band: forecast and 10–90% range.",
         f.analog_edge != null ? ` Analog teams pull the forecast ${fx(f.analog_edge)} vs. a plain trend model.` : "")),
@@ -174,7 +244,8 @@ function viewTeam(n) {
         { label: "Path", render: (r) => miniPath(r.path, r.next) }, { label: "Next season", render: (r) => fx(r.next) }], f.analogs)) : null,
     evs.length ? h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, `${S.meta.target_year} events`),
       table([{ label: "Event", left: true, render: (e) => link(`#/event/${e.key}`, e.name) }, { label: "Date", render: (e) => e.start },
-        { label: "Win", render: (e) => pct(e.sim.teams[n].p_win) }, { label: "Finalist", render: (e) => pct(e.sim.teams[n].p_finalist) },
+        { label: "Exp. points", render: (e) => e.sim.teams[n].exp_pts },
+        { label: "Win", render: (e) => bar(e.sim.teams[n].p_win) }, { label: "Finalist", render: (e) => pct(e.sim.teams[n].p_finalist) },
         { label: "Exp. rank", render: (e) => e.sim.teams[n].exp_rank }], evs)) : null);
 }
 
@@ -197,24 +268,63 @@ function viewEvents() {
   draw();
 }
 
+function eventCharts(e) {
+  const teams = Object.entries(e.sim.teams).map(([t, v]) => ({ team: +t, ...v }));
+  if (!teams.length) return [];
+  const byWin = [...teams].sort((a, b) => b.p_win - a.p_win), fav = byWin[0];
+  const means = teams.map((r) => S.byNum[r.team]?.forecast.mean).filter((v) => v != null);
+  const avg = means.reduce((a, b) => a + b, 0) / Math.max(1, means.length);
+  const all = S.teams.map((t) => t.forecast.mean), overall = all.reduce((a, b) => a + b, 0) / Math.max(1, all.length);
+  const strength = avg > overall + 0.2 ? "Stronger than usual" : avg < overall - 0.2 ? "Weaker than usual" : "About average";
+  const counts = (S.meta.tiers || []).map((x) => ({ label: tierBadge(x.key), value: teams.filter((r) => S.byNum[r.team]?.tier === x.key).length }));
+  const withParts = teams.filter((r) => r.pts_qual != null).map((r) => ({ label: teamLabel(r.team), qual: r.pts_qual, alliance: r.pts_alliance, playoff: r.pts_playoff, awards: r.pts_awards, total: r.pts_qual + r.pts_alliance + r.pts_playoff + r.pts_awards })).sort((a, b) => b.total - a.total);
+  return [
+    h("div", { class: "grid" },
+      stat("Favourite", String(fav.team), `${tname(fav.team)} · ${pct(fav.p_win, 0)} chance to be on the winning alliance`),
+      stat("Field strength", strength, `average team here ${fx(avg)}, all teams ${fx(overall)}`),
+      stat("Elite teams attending", String(teams.filter((r) => S.byNum[r.team]?.tier === "elite").length), `of ${teams.length} teams`)),
+    chartCard("Who is likely to win?", "Chance of being on the winning alliance, top 12. Three teams win each event.",
+      barChart(byWin.slice(0, 12).map((r) => ({ label: teamLabel(r.team), value: r.p_win })), (v) => pct(v, 0))),
+    withParts.length ? chartCard("Expected ranking points", "Top 12, split by where the points come from.", pointsChart(withParts.slice(0, 12))) : null,
+    chartCard("How strong are the top teams?", "Dot: forecast strength (0 = average team, marked by the line). Bar: where it lands 8 times in 10. Overlapping bars mean the order could easily flip.",
+      rangeChart([...teams].sort((a, b) => (S.byNum[b.team]?.forecast.mean ?? -9) - (S.byNum[a.team]?.forecast.mean ?? -9)).slice(0, 12).map((r) => teamRange(r.team)).filter(Boolean))),
+    chartCard("Mix of teams", "How many teams of each level are attending.", barChart(counts, (v) => String(v))),
+  ].filter(Boolean);
+}
+
+// for events with results: how often the favourite won, grouped by how confident the pick was
+function playedSummary(ms) {
+  const done = ms.filter((m) => m.rs != null && m.rs !== m.bs);
+  if (done.length < 5) return [];
+  const hit = (m) => (m.rs > m.bs) === (m.p_red >= 0.5);
+  const groups = [["Toss-up (50–60%)", 0.5, 0.6], ["Leaning (60–75%)", 0.6, 0.75], ["Confident (75%+)", 0.75, 1.01]].map(([label, lo, hi]) => {
+    const g = done.filter((m) => { const c = Math.max(m.p_red, 1 - m.p_red); return c >= lo && c < hi; });
+    return g.length ? { label: `${label}: ${g.length} matches`, value: g.filter(hit).length / g.length } : null;
+  }).filter(Boolean);
+  return [chartCard("How did the predictions do?", `The favourite won ${done.filter(hit).length} of ${done.length} matches (${pct(done.filter(hit).length / done.length, 0)}). More confident picks should be right more often.`, barChart(groups, (v) => pct(v, 0), 1))];
+}
+
 function viewEvent(key) {
   const e = S.events.find((x) => x.key === key);
   if (!e) return app.replaceChildren(h("h1", {}, "Event not found"));
   const ms = S.matches[key] || [];
   const parts = [h("h1", {}, e.name), h("p", { class: "muted" }, `${e.type}${e.district ? " · " + e.district : ""} · ${e.start} to ${e.end} · ${e.n_teams} teams`)];
+  if (e.sim) parts.push(...eventCharts(e));
+  if (ms.length) parts.push(...playedSummary(ms));
   if (e.sim) {
     const rows = Object.entries(e.sim.teams).map(([t, v]) => ({ team: +t, ...v })).sort((a, b) => b.p_win - a.p_win);
     parts.push(h("h2", {}, "Event prediction"), h("p", { class: "muted small" }, e.sim.scheduled ? "Uses the published qualification schedule." : "Qualification schedule not published yet: uses random balanced schedules.",
       ` Assumes the standard 8-alliance bracket (${e.year >= (S.meta.double_elim_from || 2023) ? "double elimination" : "best-of-3 single elimination, the format before 2023"}).`),
       table([{ label: "Team", left: true, render: (r) => h("span", {}, teamLink(r.team), " ", h("span", { class: "muted small" }, tname(r.team))) },
         { label: "Win event", render: (r) => bar(r.p_win) }, { label: "Finalist", render: (r) => pct(r.p_finalist) }, { label: "Top 8 seed", render: (r) => pct(r.p_top8) },
-        { label: "Exp. rank", render: (r) => r.exp_rank }, { label: "Exp. points", render: (r) => r.exp_pts }], rows));
+        { label: "Exp. rank", render: (r) => r.exp_rank }, { label: "Exp. points", render: (r) => r.exp_pts }, { label: "Level", render: (r) => tierBadge(S.byNum[r.team]?.tier) }], rows));
   }
   if (ms.length) {
     parts.push(h("h2", {}, "Matches"), table([{ label: "Match", left: true, render: (m) => `${m.lvl.toUpperCase()}${m.lvl === "qm" ? "" : " " + m.set + "-"}${m.num}` },
       { label: "Red", left: true, render: (m) => h("span", { class: "match-red" }, m.red.map((t, i) => [i ? ", " : "", teamLink(t)])) },
       { label: "Blue", left: true, render: (m) => h("span", { class: "match-blue" }, m.blue.map((t, i) => [i ? ", " : "", teamLink(t)])) },
-      { label: "P(red wins)", render: (m) => pct(m.p_red, 0) },
+      { label: "Win chance", render: (m) => h("span", { class: "split", title: `Red ${pct(m.p_red, 0)} · Blue ${pct(1 - m.p_red, 0)}` },
+        h("span", { class: "match-red" }, pct(m.p_red, 0)), h("span", { class: "splitbar" }, h("span", { class: "r", style: `flex:${m.p_red} 1 0` }), h("span", { class: "b", style: `flex:${1 - m.p_red} 1 0` })), h("span", { class: "match-blue" }, pct(1 - m.p_red, 0))) },
       { label: "Result", render: (m) => (m.rs == null ? "–" : `${m.rs}–${m.bs} ${m.rs === m.bs ? "tie" : (m.rs > m.bs) === (m.p_red >= 0.5) ? "✓" : "✗"}`) }], ms.slice(0, 300)));
   }
   app.replaceChildren(...parts);
@@ -256,7 +366,9 @@ function viewPredict() {
     const agg = (ts) => ts.reduce((a, t) => { const [m, s] = st(t); return [a[0] + m, a[1] + s * s]; }, [0, 0]);
     const [mr, vr] = agg(R), [mb, vb] = agg(B), beta = S.meta.beta, be = beta / Math.sqrt(1 + (Math.PI / 8) * beta * beta * (vr + vb));
     const p = 1 / (1 + Math.exp(-be * (mr - mb)));
+    const sc = S.meta.points_scale, score = (ts) => Math.round(ts.reduce((a, t) => a + Math.max(0, sc.base + sc.per_z * st(t)[0]), 0));
     out.replaceChildren(h("div", { class: "prob" }, `Red ${pct(p, 0)} · Blue ${pct(1 - p, 0)}`),
+      sc && R.length === 3 && B.length === 3 ? h("p", {}, `Expected score (${sc.year} game points): red ${score(R)}, blue ${score(B)}.`) : null,
       h("p", { class: "muted small" }, `Alliance strength: red ${fx(mr)}, blue ${fx(mb)}. Uses the ${S.meta.target_year} forecast for each team, including its uncertainty.`));
   }
   app.replaceChildren(h("h1", {}, "Match predictor"), h("div", { class: "grid" }, mk("red card", "r"), mk("blue card", "b")), h("div", { class: "row" }, h("button", { onclick: go }, "Predict")), out);
@@ -266,7 +378,7 @@ function viewModel() {
   const m = S.meta, fb = m.forecast_backtest;
   const trendUsed = m.trend_model_used || "trend", sdUsed = m.sd_model_used || "analog";
   const label = (name, isNew, used) => h("span", {}, isNew ? h("span", { class: "badge" }, "NEW") : null, used ? h("span", { class: "badge used" }, "IN USE") : null, name);
-  const T2 = fb && fb.trend2;
+  const T2 = fb && fb.trend2, T3 = fb && fb.trend3;
   app.replaceChildren(h("h1", {}, "Model & validation"),
     h("p", { class: "muted small" }, h("span", { class: "badge" }, "NEW"), "marks an experimental model added alongside the original, which stays in every table so you can compare them. A NEW model only drives the forecasts when it beats the original in the backtest (", h("span", { class: "badge used" }, "IN USE"), " shows which one does)."),
     h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "1. Which rating model ranks teams best?"),
@@ -280,15 +392,18 @@ function viewModel() {
         [["Persistence (same as last year)", false, false, fb.persist.rmse, fb.persist.mae],
          ["Trend model (ridge + boosted trees)", false, trendUsed === "trend", fb.ridge.rmse, fb.ridge.mae],
          ...(T2 ? [["Trend v2: also sees how many matches last season's rating rests on, and the team's long-run level", true, trendUsed === "trend2", T2.rmse, T2.mae]] : []),
+         ...(T3 ? [["Trend v3: also sees in-season form, playoff runs and awards", true, trendUsed === "trend3", T3.rmse, T3.mae]] : []),
          ["Analog teams (same age band + history length)", false, false, fb.analog.rmse, fb.analog.mae],
          ...(fb.analog_nomatch ? [["Analog teams, no age matching", false, false, fb.analog_nomatch.rmse, fb.analog_nomatch.mae]] : []),
          [`Blend: Trend + analogs (analog weight ${fb.blend.analog_weight})`, false, trendUsed === "trend", fb.blend.rmse, null],
-         ...(T2 && fb.blend2 ? [[`Blend: Trend v2 + analogs (analog weight ${fb.blend2.analog_weight})`, true, trendUsed === "trend2", fb.blend2.rmse, null]] : [])]),
+         ...(T2 && fb.blend2 ? [[`Blend: Trend v2 + analogs (analog weight ${fb.blend2.analog_weight})`, true, trendUsed === "trend2", fb.blend2.rmse, null]] : []),
+         ...(T3 && fb.blend3 ? [[`Blend: Trend v3 + analogs (analog weight ${fb.blend3.analog_weight})`, true, trendUsed === "trend3", fb.blend3.rmse, null]] : [])]),
       h("p", { class: "muted small" }, `10–90% analog interval coverage: ${pct(fb.analog_interval_coverage_10_90, 0)} (ideal 80%). The forecaster only leans on analogs as much as the backtest justifies.`),
       fb.by_age ? h("div", {}, h("p", { class: "muted small" }, "Error by team age (RMSE, lower is better):"),
         table([{ label: "Age", left: true, render: (r) => r[0] }, { label: "Team-seasons", render: (r) => r[1].n }, { label: "Persistence", render: (r) => r[1].persist.toFixed(3) },
           { label: "Trend model (ridge + boosted trees)", render: (r) => r[1].ridge.toFixed(3) },
           ...(T2 ? [{ label: "Trend v2 (NEW)", render: (r) => (r[1].trend2 == null ? "–" : r[1].trend2.toFixed(3)) }] : []),
+          ...(T3 ? [{ label: "Trend v3 (NEW)", render: (r) => (r[1].trend3 == null ? "–" : r[1].trend3.toFixed(3)) }] : []),
           { label: "Analog", render: (r) => r[1].analog.toFixed(3) }, { label: "Blend", render: (r) => r[1].blend.toFixed(3) }], byAge(fb.by_age))) : null) : null,
     fb && fb.sd ? h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "2b. How wide is each team's forecast range?"),
       h("p", { class: "muted small" }, "The simulator draws every team's strength from its forecast and this spread, so a spread that is too wide flattens the odds (favourites look less likely to win than they are). A well-calibrated 80% range contains the real outcome 80% of the time. Same test seasons and same forecast mean for both rows, so only the spread differs."),
@@ -340,6 +455,8 @@ const TUNING = { in_sample: ["in-sample", "Settings were tuned using this season
 function replayView(r) {
   const ns = r.not_scored || {};
   const parts = [h("p", { class: "muted" }, `Run as if it were the ${r.year} preseason: trained only on seasons through ${r.trained_through} (${r.history_seasons ?? "?"} seasons; model: ${r.rating_model}; analog weight ${r.analog_weight}), no ${r.year} match results, random qualification schedules.`)];
+  const one = { forecasters: r.forecasters && r.forecasters.map((x) => ({ ...x, seasons: 1, used_seasons: x.used ? 1 : 0 })), tiers: r.tiers, points: r.points };
+  parts.push(...insightCards(one));
   if (r.strength) parts.push(strengthCard(r.strength, `Forecast ${r.year} rating vs. the rating each team actually earned (teams with 8+ matches; rating = sd above the season average). Lower error is better.`));
   if (r.matches) parts.push(matchCard(r.matches));
   const adv = r.advancement || {};
@@ -360,6 +477,8 @@ function yearTable(replays) {
     { label: "Season", left: true, render: (r) => r.year },
     { label: "History", tip: "Earlier played seasons the model learned from", render: (r) => r.history_seasons ?? "–" },
     { label: "Strength error", tip: "Forecast RMSE vs. 'same as last year' RMSE (lower is better)", render: (r) => (r.strength ? `${r.strength.rmse_forecast.toFixed(3)} vs ${r.strength.rmse_persistence.toFixed(3)}` : "–") },
+    ...["trend", "trend2", "trend3"].map((key) => ({ label: { trend: "Trend err.", trend2: "v2 err. (NEW)", trend3: "v3 err. (NEW)" }[key], tip: "Strength forecast RMSE for this model (lower is better)",
+      render: (r) => { const x = (r.forecasters || []).find((f) => f.key === key); return x ? x.rmse.toFixed(3) : "–"; } })),
     { label: "Match acc.", tip: "Qualification matches called correctly from preseason strengths", render: (r) => (r.matches ? pct(r.matches.accuracy) : "–") },
     { label: "Log loss", tip: "Match log loss: lower is better; a coin flip scores 0.693", render: (r) => (r.matches ? r.matches.logloss.toFixed(4) : "–") },
     { label: "Event win", tip: "Brier skill vs. guessing the base rate", render: (r) => skill(r.events && r.events.win) },
@@ -370,9 +489,30 @@ function yearTable(replays) {
   ], rows);
 }
 
+function forecasterCard(rows) {
+  return chartCard("Forecast models compared", "Error in predicting each team's strength for the season, pooled over replayed seasons. Shorter bar = more accurate. NEW marks added models.",
+    barChart(rows.map((r) => ({ label: h("span", {}, r.new ? h("span", { class: "badge" }, "NEW") : null, r.label), value: r.rmse })), (v) => v.toFixed(3)),
+    table([{ label: "Model", left: true, render: (r) => h("span", {}, r.new ? h("span", { class: "badge" }, "NEW") : null, r.label) }, { label: "RMSE", render: (r) => r.rmse.toFixed(4) },
+      { label: "Seasons scored", render: (r) => r.seasons }, { label: "Seasons it drove the forecast", render: (r) => (r.key === "persist" ? "–" : r.used_seasons) }], rows));
+}
+
+function tierCard(rows) {
+  return chartCard("Team levels: what happened next", "Levels (NEW) are set from the preseason forecast. Each row shows what teams given that level went on to do.",
+    table([{ label: "Level", left: true, render: (r) => tierBadge(r.key) }, { label: "Team-seasons", render: (r) => r.n.toLocaleString() },
+      { label: "Finished in top 20%", render: (r) => bar(r.top20) }, { label: "Finished above average", render: (r) => pct(r.above_avg, 0) }, { label: "Won an event", render: (r) => pct(r.won_event, 0) }], rows));
+}
+
+function pointsCard(p) {
+  return chartCard("Expected points per match (NEW)", "Typical miss when predicting an alliance's score before the season, as a share of the season's average score (because every game scores differently).",
+    h("div", { class: "grid" }, stat("Using expected points", pct(p.mae, 1), `${p.n.toLocaleString()} alliance scores`), stat("Guessing the average every time", pct(p.mae_average, 1), "baseline; lower is better")));
+}
+
+const insightCards = (x) => [x.forecasters ? forecasterCard(x.forecasters) : null, x.tiers ? tierCard(x.tiers) : null, x.points ? pointsCard(x.points) : null].filter(Boolean);
+
 function pooledView(p) {
   const out = [h("h2", {}, `All replayed seasons combined (${yrs(p.seasons)})`),
     h("p", { class: "muted" }, "Every season below, pooled into one score. Seasons are weighted by how many matches / teams / events they contain.")];
+  out.push(...insightCards(p));
   if (p.strength) out.push(strengthCard(p.strength, "Each season's forecast rating vs. the rating each team actually earned that season (teams with 8+ matches). Lower error is better."));
   if (p.matches) out.push(matchCard(p.matches, "Preseason strengths only; no results from the season being predicted."));
   if (p.events) out.push(probCard("Event winners", p.events.win, `${p.events.events} events across ${yrs(p.events.seasons)}. Each team's chance of being on the winning alliance.`),

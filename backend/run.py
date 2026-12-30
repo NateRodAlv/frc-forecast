@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from frc import forecast, pipeline, ratings, score  # noqa: E402
+from frc import forecast, insights, pipeline, ratings, score  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "site" / "data"
@@ -37,7 +37,7 @@ def load_real(start, target, log):
     from frc.tba import TBA
     api = TBA()
     today = dt.date.today().isoformat()
-    data = {"events": [], "matches": {}, "event_teams": {}}
+    data = {"events": [], "matches": {}, "event_teams": {}, "awards": {}}
     team_info = {}
     for y in range(start, target + 1):
         if y in forecast.SKIP_YEARS:
@@ -57,6 +57,7 @@ def load_real(start, target, log):
                 try:
                     if not future:
                         data["event_teams"][e["key"]] = api.event_teams(e["key"])
+                        data["awards"][e["key"]] = api.event_awards(e["key"])
                 except RuntimeError:
                     raise
                 except Exception as ex:  # noqa
@@ -69,6 +70,8 @@ def load_real(start, target, log):
                     ms = api.event_matches(e["key"])
                     data["matches"][e["key"]] = ms
                     data["event_teams"][e["key"]] = sorted({t for m in ms for t in m["red"] + m["blue"]}) or api.event_teams(e["key"])
+                    if e["type"] != 99:
+                        data["awards"][e["key"]] = api.event_awards(e["key"])
                 else:
                     # future event: roster + published schedule, if any
                     data["event_teams"][e["key"]] = api.event_teams(e["key"])
@@ -104,7 +107,8 @@ def replay_fingerprint(y, data, rules, nsims, main):
     keys = sorted(e["key"] for e in data["events"] if e["year"] <= y)
     h.update(json.dumps([[e["key"], e["type"], e["district"], e["start"]] for e in data["events"] if e["year"] <= y], sort_keys=True).encode())
     for k in keys:
-        h.update(json.dumps([data["matches"].get(k), data["event_teams"].get(k)], default=str).encode())
+        h.update(json.dumps([data["matches"].get(k), data["event_teams"].get(k), (data.get("awards") or {}).get(k)],
+                            default=str).encode())
     h.update(json.dumps([sorted((data.get("rookie") or {}).items())], default=str).encode())
     h.update(json.dumps([main["sel"].get("selected"), sorted((t, round(v, 9)) for t, v in main["z"].get(y, {}).items()),
                          sorted(main["counts"].get(y, {}).items())], default=str).encode())
@@ -147,7 +151,12 @@ def make_scorecard(rep, data, main, rules):
             "rating_model": pipeline.model_label(rep["sel"]), "analog_weight": rep["blend_w"], "forecast_backtest": rep["fb"],
             "strength": score.score_strength(rep["fc"], main["z"].get(year, {}), main["counts"].get(year, {}), data["rookie"], year),
             "matches": score.score_matches(year, data, rep["strengths"], rep["beta"], inseason),
-            "events": events, "advancement": advancement, "not_scored": not_scored}
+            "events": events, "advancement": advancement, "not_scored": not_scored,
+            # NEW: how each forecaster, team tier and expected-points figure held up
+            "forecasters": insights.score_forecasters(rep["fc"], rep["fb"], main["z"].get(year, {}),
+                                                      main["counts"].get(year, {}), rep["trend_used"]),
+            "tiers": insights.score_tiers(year, rep["fc"], main["z"].get(year, {}), main["counts"].get(year, {}), data),
+            "points": insights.score_points(year, data, rep["fc"], insights.points_scale(rep["train"], rep["z"], rep["played"][-1]))}
 
 
 def replayable_years(played_years, target, min_seasons, only=None):
@@ -255,6 +264,8 @@ def main():
                 scorecard["skipped"].append({"year": y, "reason": f"replay failed: {type(ex).__name__}: {ex}"})
         scorecard["skipped"].sort(key=lambda s: s["year"])
         scorecard["pooled"] = score.pool_replays(scorecard["replays"])
+        if scorecard["pooled"]:
+            scorecard["pooled"].update(insights.pool(scorecard["replays"]))
     live_ev = score.score_events(a.target_year, data, season["events"], "double")
     live_m = score.score_matches(a.target_year, data, strengths, beta)
     if live_ev["events"] or live_m:
@@ -279,6 +290,14 @@ def main():
     info = data.get("team_info", {})
     teams_out = []
     cur_year = played_years[-1] if played_years else None
+    # plain-language numbers: tier, expected points per match and at a typical event
+    means = {t: (fc[t]["mean"] if t in fc else strengths[t][0]) for t in set(fc) | tteams}
+    tier_of = insights.tiers(means)
+    scale = insights.points_scale(M["train"], z, cur_year) if cur_year else None
+    curve = None
+    if means:
+        field_sd = float(np.median([f["sd"] for f in fc.values()])) if fc else 0.7
+        curve = insights.event_points_curve(rules, beta, a.target_year, list(means.values()), field_sd, a.nsims)
     for t in sorted(set(fc) | tteams):
         f = fc.get(t)
         s = season["teams"].get(t, {})
@@ -292,7 +311,8 @@ def main():
             "forecast": ({k: rnd(v) for k, v in f.items()} if f else
                          {"mean": strengths[t][0], "sd": strengths[t][1], "shape_flags": ["new / no history"], "outlook_flags": [],
                           "flags": ["new / no history"], "history": [], "analogs": []}),
-            "adv": s})
+            "adv": s, "tier": tier_of.get(t), "exp_match_pts": insights.match_points(scale, means[t]),
+            "exp_event": insights.event_points(curve, means[t])})
     teams_out.sort(key=lambda r: -r["forecast"]["mean"])
     for i, r in enumerate(teams_out):
         r["rank"] = i + 1
@@ -308,7 +328,8 @@ def main():
                                    for r in sel["board"]],
             "test_years": test_years, "forecast_backtest": fb,
             "seeded_rating_models": M["seeded"],
-            "blend_analog_weight": w, "trend_model_used": M["trend_used"], "sd_model_used": M["sd_used"],
+            "blend_analog_weight": w, "trend_model_used": M["trend_used"], "points_scale": scale,
+            "tiers": [{"key": k, "label": l, "top_share": s} for k, l, s in insights.TIERS], "sd_model_used": M["sd_used"],
             "beta": beta, "nsims": a.nsims, "warnings": warnings,
             "districts": season["districts"], "rules_note": rules["_comment"],
             "normalization": "Match scores are divided by the season's mean alliance score before any model sees them, and every season's team ratings are standardised (mean 0, sd 1) over teams with at least 8 matches that season, so years with different games are comparable.",

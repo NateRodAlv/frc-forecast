@@ -3,7 +3,7 @@ import json, math, sys
 from pathlib import Path
 import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-from frc import forecast, ratings, simulate, synth
+from frc import forecast, insights, pipeline, ratings, season_stats, simulate, synth
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -431,3 +431,39 @@ def test_single_elimination_bracket_and_format_detection():
     sim = {"e": {"teams": {str(t): {"p_win": 0.5, "p_finalist": 1.0} for t in range(1, 7)}}}
     assert score.score_events(2019, data, sim, "double")["events"] == 0                    # wrong format is not scored
     assert score.score_events(2019, data, sim, "single8")["events"] == 1
+
+
+def test_trend3_is_reported_beside_the_others_without_changing_them():
+    d, z, counts = _synthetic_history()
+    stats = season_stats.season_stats(d)
+    a = forecast.walk_forward(z, [2025, 2026], counts=counts)
+    b = forecast.walk_forward(z, [2025, 2026], counts=counts, stats=stats)
+    for k in ("persist", "ridge", "analog", "trend2", "blend", "blend2"):
+        assert a[k] == b[k]
+    assert "trend3" not in a and b["trend3"]["rmse"] < b["persist"]["rmse"]
+    fc = forecast.predict_next(z, 2027, blend_w=0.0, rookie=d["rookie"], counts=counts, stats=stats, trend="trend3")
+    assert all(v["mean"] == v["trend3"] for v in fc.values())
+
+
+def test_season_stats_respect_the_cutoff():
+    d = synth.make_dataset(n_teams=300, years=range(2022, 2027), seed=8)
+    d["awards"] = {e["key"]: [{"type": 0, "teams": d["event_teams"][e["key"]][:1]}] for e in d["events"]}
+    before = season_stats.season_stats(pipeline.cut(d, 2026))
+    assert before and max(y for _, y in before) == 2025 and sum(v["impact"] for v in before.values()) > 0
+    for e in d["events"]:                      # scramble everything from the target season on
+        if e["year"] >= 2026:
+            d["awards"][e["key"]] = []
+            for m in d["matches"][e["key"]]:
+                m["rs"], m["bs"] = m["bs"], m["rs"]
+    assert season_stats.season_stats(pipeline.cut(d, 2026)) == before
+
+
+def test_tiers_and_expected_points():
+    tiers = insights.tiers({t: -t for t in range(100)})
+    assert [sum(v == k for v in tiers.values()) for k in ("elite", "contender", "solid", "developing")] == [5, 15, 30, 50]
+    rules = _rules_syn()
+    curve = insights.event_points_curve(rules, 1.0, 2027, np.random.default_rng(0).normal(size=500), 0.6, nsims=150)
+    weak, strong = insights.event_points(curve, -1.5), insights.event_points(curve, 2.5)
+    assert strong["total"] > weak["total"] + 10
+    assert abs(strong["total"] - sum(strong[k] for k in ("qual", "alliance", "playoff", "awards"))) < 0.11
+    assert insights.match_points({"base": 10.0, "per_z": 5.0}, -9) == 0.0 and insights.match_points(None, 1.0) is None

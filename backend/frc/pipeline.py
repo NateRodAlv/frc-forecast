@@ -4,7 +4,7 @@ The same function serves the real forecast (target = next year) and the replay u
 import numpy as np
 from sklearn.linear_model import LogisticRegression
 
-from . import forecast, ratings, simulate
+from . import forecast, ratings, season_stats, simulate
 
 
 def cut(data, before):
@@ -14,7 +14,8 @@ def cut(data, before):
     keys = {e["key"] for e in evs}
     return {**data, "events": evs,
             "matches": {k: v for k, v in data["matches"].items() if k in keys},
-            "event_teams": {k: v for k, v in data["event_teams"].items() if k in keys}}
+            "event_teams": {k: v for k, v in data["event_teams"].items() if k in keys},
+            "awards": {k: v for k, v in (data.get("awards") or {}).items() if k in keys}}
 
 
 # calibrate_beta fits on end-of-season strengths (no uncertainty), but the simulator runs on preseason forecasts
@@ -34,6 +35,7 @@ DOUBLE_ELIM_FROM = simulate.DOUBLE_ELIM_FROM   # playoff format the simulator us
 # A new forecaster replaces the original only if it is better by at least this much on the walk-forward seasons.
 SEEDED_MARGIN = 5e-4     # match log loss (selected seeded vs selected unseeded rating model, on the held-out seasons)
 TREND2_MARGIN = 5e-4     # RMSE, in standard deviations of team strength
+TREND3_MARGIN = 2e-3     # RMSE; larger than TREND2_MARGIN because v3 carries many more inputs
 SD2_MARGIN = 5e-3        # log score of the forecast spread (nats per team-season)
 
 
@@ -87,14 +89,19 @@ def build_forecast(data, target, rules, nsims=400, log=print, use_schedules=True
     z = forecast.zscores(end_strength, counts)
     pct = forecast.percentiles(z, counts)
     rookie = data.get("rookie", {})
-    fb = forecast.walk_forward(z, [y for y in played if y >= played[0] + 4][-4:], rookie, counts=counts) if len(played) > 6 else None
+    stats = season_stats.season_stats(train)
+    fb = (forecast.walk_forward(z, [y for y in played if y >= played[0] + 4][-4:], rookie, counts=counts, stats=stats)
+          if len(played) > 6 else None)
     # NEW forecasters (Trend v2, variance model v2) sit beside the originals and are used only when they beat them
     # on the same walk-forward seasons by a margin; the Model page lists both either way.
     use_t2 = bool(fb and fb["trend2"]["rmse"] < fb["ridge"]["rmse"] - TREND2_MARGIN)
     use_sd2 = bool(fb and fb["sd"]["sd2"]["nll"] < fb["sd"]["analog"]["nll"] - SD2_MARGIN)
-    w = (fb["blend2"] if use_t2 else fb["blend"])["analog_weight"] if fb else 0.4
+    # Trend v3 has to beat whichever of the two earlier forecasters would otherwise be used
+    use_t3 = bool(fb and fb["trend3"]["rmse"] < fb["trend2" if use_t2 else "ridge"]["rmse"] - TREND3_MARGIN)
+    trend = "trend3" if use_t3 else "trend2" if use_t2 else "trend"
+    w = fb[{"trend": "blend", "trend2": "blend2", "trend3": "blend3"}[trend]]["analog_weight"] if fb else 0.4
     fc = forecast.predict_next(z, target, blend_w=w, rookie=rookie, counts=counts,
-                               trend="trend2" if use_t2 else "trend", sd_model="sd2" if use_sd2 else "analog")
+                               trend=trend, sd_model="sd2" if use_sd2 else "analog", stats=stats)
     rk_prior = forecast.rookie_prior(z, rookie)
     beta = calibrate_beta(train, z, test_years) * BETA_SCALE
 
@@ -119,7 +126,7 @@ def build_forecast(data, target, rules, nsims=400, log=print, use_schedules=True
     season = simulate.run_season(sim, target, tevents, data["event_teams"], strengths, rookie, sched, log)
     return {"target": target, "train": train, "played": played, "test_years": test_years, "sel": sel,
             "end_strength": end_strength, "counts": counts, "z": z, "pct": pct, "fb": fb, "blend_w": w, "fc": fc,
-            "trend_used": "trend2" if use_t2 else "trend", "sd_used": "sd2" if use_sd2 else "analog", "seeded": seeded_info,
+            "trend_used": trend, "sd_used": "sd2" if use_sd2 else "analog", "seeded": seeded_info,
             "rookie_prior": rk_prior, "beta": beta, "tevents": tevents, "strengths": strengths, "n_prior": n_prior,
             "sched": sched, "season": season}
 

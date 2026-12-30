@@ -152,6 +152,47 @@ def build_pairs_v2(h, counts, rookie=None, first_year=None, max_target=None):
     return np.array(X), np.array(y), np.array(ty)
 
 
+# ---------------------------------------------------------------- v3 features (NEW): v2 plus season detail
+V3_FEATS = ["events", "last_event_gap", "best_event_gap", "event_trend", "mean_event_gap",
+            "playoff_rate", "finals", "event_wins", "championship", "win_rate",
+            "impact", "impact_3y", "ei", "ei_3y", "judged", "judged_3y",
+            "championship_rate_4y", "event_wins_4y", "years_since_prior"]
+
+
+def features_v3(team, ser, age, counts, stats):
+    """features_v2 plus V3_FEATS from season_stats.season_stats: in-season form, playoff depth, awards.
+    Gap features compare a single event's rating with the whole-season rating."""
+    y, v = ser[-1]
+    get = lambda yy: (stats or {}).get((team, yy)) or {}
+    x = get(y)
+    ev = x.get("ev") or []
+    n_ev = max(1, len(ev))
+    recent = [yy for yy, _ in ser[-3:]]
+    four = [yy for yy, _ in ser[-4:]]
+    extra = [len(ev), ev[-1] - v if ev else 0.0, max(ev) - v if ev else 0.0, ev[-1] - ev[0] if len(ev) > 1 else 0.0,
+             float(np.mean(ev)) - v if ev else 0.0,
+             x.get("playoff", 0) / n_ev, x.get("final", 0), x.get("win", 0), x.get("champ", 0),
+             x["w"] / x["q"] if x.get("q") else 0.5]
+    for k in ("impact", "ei", "judged"):
+        extra += [x.get(k, 0), sum(get(yy).get(k, 0) for yy in recent)]
+    extra += [float(np.mean([get(yy).get("champ", 0) for yy in four])), float(sum(get(yy).get("win", 0) for yy in four)),
+              y - ser[-2][0] if len(ser) > 1 else 0]
+    return np.r_[features_v2(team, ser, age, counts), extra]
+
+
+def build_pairs_v3(h, counts, stats, rookie=None, first_year=None, max_target=None):
+    """Same pairs, in the same order, as build_pairs, with the v3 feature columns."""
+    X, y = [], []
+    for t, ser in h.items():
+        rk = rookie_of(t, ser, rookie, first_year if first_year is not None else ser[0][0] - 1)
+        for i in range(len(ser) - 1):
+            if max_target is not None and ser[i + 1][0] > max_target:
+                continue
+            X.append(features_v3(t, ser[: i + 1], age_at(ser[i][0], rk), counts, stats))
+            y.append(ser[i + 1][1])
+    return np.array(X), np.array(y)
+
+
 # ---------------------------------------------------------------- models
 class Ridge:
     def __init__(self, lam=3.0):
@@ -223,6 +264,26 @@ class Trend2:
 
     def predict(self, X):
         return 0.5 * self.ridge.predict(_top_terms(X[:, :NB])) + 0.5 * self.gbm.predict(X)
+
+
+class Trend3:
+    """NEW. Trend v3: a heavily regularised ridge (base features + top-end terms + the v2 and v3 columns) averaged with
+    extremely randomised trees on the same columns. Takes the matrix from features_v3 / build_pairs_v3. Settings were
+    chosen on 2009-14 and checked on 2015-19, which the choice never saw."""
+
+    def __init__(self, lam=30.0, trees=150):
+        self.lam, self.trees = lam, trees
+
+    def fit(self, X, y):
+        from sklearn.ensemble import ExtraTreesRegressor
+        self.ridge = Ridge(self.lam).fit(np.c_[_top_terms(X[:, :NB]), X[:, NB:]], y)
+        self.forest = ExtraTreesRegressor(n_estimators=self.trees, min_samples_leaf=15, max_features=0.6,
+                                          n_jobs=-1, random_state=0).fit(X, y)
+        self.resid_sd = self.ridge.resid_sd
+        return self
+
+    def predict(self, X):
+        return 0.5 * self.ridge.predict(np.c_[_top_terms(X[:, :NB]), X[:, NB:]]) + 0.5 * self.forest.predict(X)
 
 
 def oof_residuals(X, y, ty, folds=5):
@@ -350,7 +411,7 @@ class Analog:
 
 
 # ---------------------------------------------------------------- backtest
-def walk_forward(z, test_years, rookie=None, k=60, counts=None):
+def walk_forward(z, test_years, rookie=None, k=60, counts=None, stats=None):
     """Return metrics per method and the best blend weight (analog share). Trains only on targets < test year.
     With `counts` ({year: {team: matches}}) the NEW models (Trend v2, variance model v2) are scored on the same
     seasons next to the originals; the original keys are computed exactly as before."""
@@ -361,7 +422,7 @@ def walk_forward(z, test_years, rookie=None, k=60, counts=None):
         Xtr, ytr, mtr = build_pairs(h, rookie, first_year, max_target=ty - 1)
         if len(Xtr) < 200:
             continue
-        Xte, yte, bands, lcs, Xte2 = [], [], [], [], []
+        Xte, yte, bands, lcs, Xte2, Xte3 = [], [], [], [], [], []
         for t, ser in h.items():
             yrs = [a for a, _ in ser]
             if ty in yrs:
@@ -373,6 +434,8 @@ def walk_forward(z, test_years, rookie=None, k=60, counts=None):
                     bands.append(age_band(age)); lcs.append(min(len(sub), 3))
                     if counts is not None:
                         Xte2.append(features_v2(t, sub, age, counts))
+                        if stats is not None:
+                            Xte3.append(features_v3(t, sub, age, counts, stats))
         if len(Xte) < 50:
             continue
         Xte, yte = np.array(Xte), np.array(yte)
@@ -389,6 +452,9 @@ def walk_forward(z, test_years, rookie=None, k=60, counts=None):
             row["trend2"] = Trend2().fit(X2tr, y2tr).predict(Xte2)
             row["sd2"] = SdModel().fit(X2tr, y2tr, ty2tr).predict(Xte2, ty)
             row["sd_an"] = analog_sd(an, Xte, bands, lcs, pa)
+            if stats is not None:
+                X3tr, y3tr = build_pairs_v3(h, counts, stats, rookie, first_year, max_target=ty - 1)
+                row["trend3"] = Trend3().fit(X3tr, y3tr).predict(np.array(Xte3))
         rows.append(row)
     if not rows:
         return None
@@ -432,11 +498,24 @@ def walk_forward(z, test_years, rookie=None, k=60, counts=None):
         for name, d in out["by_age"].items():
             m = bands == name
             d["trend2"] = float(np.sqrt(np.mean((y[m] - p2[m]) ** 2)))
+    if counts is not None and stats is not None:
+        p3 = cat("trend3")
+        out["trend3"] = {"mae": float(np.mean(np.abs(y - p3))), "rmse": float(np.sqrt(np.mean((y - p3) ** 2)))}
+        b3_w, b3 = 0.5, 9
+        for w in np.linspace(0, 1, 11):
+            e = float(np.sqrt(np.mean((y - ((1 - w) * p3 + w * pa)) ** 2)))
+            if e < b3:
+                b3, b3_w = e, float(w)
+        out["blend3"] = {"analog_weight": b3_w, "rmse": b3}
+        for name, d in out["by_age"].items():
+            m = bands == name
+            d["trend3"] = float(np.sqrt(np.mean((y[m] - p3[m]) ** 2)))
     return out
 
 
 # ---------------------------------------------------------------- forecast
-def predict_next(z, next_year, blend_w=0.5, k=60, rookie=None, counts=None, trend="trend", sd_model="analog"):
+def predict_next(z, next_year, blend_w=0.5, k=60, rookie=None, counts=None, trend="trend", sd_model="analog",
+                 stats=None):
     """Forecast next season z for every recently active team. Returns dict team -> forecast.
     Tags are split in two groups: `shape` (what last season looked like) and `outlook` (what the forecast expects).
     trend: "trend" (original) or "trend2" (NEW); sd_model: "analog" (original) or "sd2" (NEW). The NEW ones need
@@ -448,13 +527,15 @@ def predict_next(z, next_year, blend_w=0.5, k=60, rookie=None, counts=None, tren
     rg = Trend().fit(Xtr, ytr)
     an = Analog(k=k).fit(Xtr, ytr, mtr)
     teams = [t for t, s in h.items() if s[-1][0] >= next_year - 3]
-    X, X2, bands, lcs, ages = [], [], [], [], []
+    X, X2, X3, bands, lcs, ages = [], [], [], [], [], []
     for t in teams:
         ser = h[t]
         age = age_at(ser[-1][0], rookie_of(t, ser, rookie, first_year))
         X.append(features([v for _, v in ser], age)); ages.append(age)
         if counts is not None:
             X2.append(features_v2(t, ser, age, counts))
+            if stats is not None:
+                X3.append(features_v3(t, ser, age, counts, stats))
         bands.append(age_band(age)); lcs.append(min(len(ser), 3))
     X = np.array(X)
     pr = rg.predict(X)
@@ -467,7 +548,12 @@ def predict_next(z, next_year, blend_w=0.5, k=60, rookie=None, counts=None, tren
         sd2 = SdModel().fit(X2tr, y2tr, ty2tr).predict(X2, next_year)
     elif trend == "trend2" or sd_model == "sd2":
         raise ValueError("trend2 / sd2 need per-season match counts (counts=...)")
-    base = p2 if trend == "trend2" else pr
+    p3 = None
+    if counts is not None and stats is not None:
+        p3 = Trend3().fit(*build_pairs_v3(h, counts, stats, rookie, first_year)).predict(np.array(X3))
+    elif trend == "trend3":
+        raise ValueError("trend3 needs per-season match counts and season stats (counts=..., stats=...)")
+    base = p3 if trend == "trend3" else p2 if trend == "trend2" else pr
     mean = (1 - blend_w) * base + blend_w * pa
     out = {}
     for i, t in enumerate(teams):
@@ -509,6 +595,7 @@ def predict_next(z, next_year, blend_w=0.5, k=60, rookie=None, counts=None, tren
                   "q10": float(qa[i, 0]), "q50": float(qa[i, 1]), "q90": float(qa[i, 2]),
                   "ridge": float(pr[i]), "analog": float(pa[i]), "analog_edge": edge,
                   **({"trend2": float(p2[i]), "sd_analog": sd_an, "sd2": float(sd2[i])} if p2 is not None else {}),
+                  **({"trend3": float(p3[i])} if p3 is not None else {}),
                   "age": ages[i], "analog_pool": {"age_band": bands[i], "history": ("3+" if lcs[i] == 3 else str(lcs[i])),
                                                   "n": int(pool_n), "level": int(level)},
                   "history": [[a, round(v, 2)] for a, v in h[t][-6:]], "analogs": analogs,

@@ -65,6 +65,7 @@ original stays selectable. A NEW model only drives the forecasts when it beats t
 |---|---|---|---|
 | **Trend v2** (`forecast.Trend2`) | Trend model | The boosted-tree half also sees how many matches last season's rating rests on, the team's long-run mean, its best/worst recent seasons, a 3-season change and the number of seasons seen. | RMSE 0.6393 vs 0.6420 (2023-26), 0.7471 vs 0.7511 (2013-19) |
 | **Variance model v2** (`forecast.SdModel`) | Spread of analog teams | Predicts each team's squared forecast error (out-of-fold) from its features and the season, so it follows the era. The analog spread was ~15% too wide in 2023-26 (a nominal 80% range covered 87%), which flattens simulated win odds. | log score 0.923 vs 0.954 (2023-26), 1.108 vs 1.131 (2013-19); 80% range covers 85% vs 87% |
+| **Trend v3** (`forecast.Trend3`) | Trend v2 | Also sees in-season form across events, playoff and event-win history, championship attendance and judged awards. | 2015-19 held out: strength RMSE 0.700 vs 0.707, event winner log loss 0.2240 vs 0.2254. Not yet checked on 2022-26. |
 | **Seeded rating models** (`ratings.SEEDED`: `pridge_seeded`, `dpr_seeded`, `epa_seeded`) | pRidge, dRidge, EPA | Start every season from a preseason forecast (made only from earlier seasons) instead of only `carry x last rating`. | In-season match log loss 0.4555 -> 0.4505 on held-out 2024-26 (accuracy 78.4% -> 78.7%), biggest early in events. Preseason forecasts and event odds unchanged. |
 
 Full tuning log (values, before/after accuracies, what was tried and left alone): [TUNING.md](TUNING.md).
@@ -74,6 +75,14 @@ active since 2024 (so defunct teams are missing and absolute RMSEs run ~0.006 ab
 meaningful, and it was consistent across both windows, but the gain is small (~0.4% RMSE). The next real build re-measures both on the full data and
 the gate decides. The Scorecard also now reports `coverage_sd_80`: how often the simulator's own forecast ± 1.28 × spread contains the real rating.
 Changing the spread changes the simulated win odds, so re-check `PLAYOFF_SHARPEN` against the next scorecard rather than stacking both fixes.
+
+## Team levels and expected points
+* **Level** (Elite top 5%, Contender top 20%, Solid top half, Developing): from the preseason forecast rank.
+* **Expected points per event**: simulated ranking points at a typical 40-team event (qualification, selection, playoffs, awards; no age bonus).
+* **Expected points per match**: the team's share of an alliance score, in the last played season's game points (the next game is unknown).
+
+The Scorecard compares every forecast model, shows what each level went on to do, and checks expected points against a
+"guess the average" baseline.
 
 ## Team age
 Age = season − rookie year + 1 (rookie years from TBA). The ridge forecaster has rookie / 2nd / 3rd-year and log-age terms, and

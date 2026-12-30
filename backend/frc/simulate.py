@@ -297,6 +297,8 @@ def run_season(sim, year, events, event_teams, strengths, rookie_years, schedule
                 "exp_rank": round(float(r["rank"][i].mean()), 2),
                 "p_top8": round(float((r["rank"][i] <= 8).mean()), 4),
                 "exp_pts": round(float(r["pts"][i].mean()), 2),
+                **{f"pts_{k}": round(float(r[src][i].mean()), 2)
+                   for k, src in (("qual", "qual"), ("alliance", "as"), ("playoff", "po"), ("awards", "aw"))},
             } for i, t in enumerate(teams)},
             "assumes_8_alliance_bracket": True, "scheduled": sch is not None}
         if e["type"] in (0, 1):
