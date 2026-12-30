@@ -493,3 +493,56 @@ def test_stage_blend_is_causal_symmetric_and_only_changes_match_odds():
     assert ratings.selected_match_p(sel, k) == preds["elo"][k]
     sel["stage"]["used"] = True
     assert ratings.selected_match_p(sel, k) == model["preds"][k]
+
+
+def test_kalman_is_symmetric_and_learns():
+    from frc.kalman import Kalman
+    k = Kalman()
+    k.new_season()
+    k.start_event({"year": 2016})
+    strong, weak = [1, 2, 3], [4, 5, 6]
+    assert abs(k.p_red(strong, weak) - 0.5) < 1e-9
+    for _ in range(8):
+        k.update(strong, weak, 120, 60)
+    p = k.p_red(strong, weak)
+    assert p > 0.8 and abs(p + k.p_red(weak, strong) - 1) < 1e-9
+    k.end_event()
+    assert k.strength(1) > k.strength(4)
+
+
+def test_deep_match_net_is_antisymmetric_and_causal():
+    from frc import deep, ratings, synth
+    data = synth.make_dataset(n_teams=150, years=range(2016, 2019))
+    table = deep.team_table(data)
+    n = len(table["keys"])
+    assert table["teams"].shape[:2] == (n, 6) and np.isfinite(table["teams"]).all()
+    # inputs for a match must not change when later results change
+    cut = {**data, "events": [e for e in data["events"] if e["year"] < 2018]}
+    early = deep.team_table(cut)
+    np.testing.assert_allclose(early["teams"], table["teams"][: len(early["keys"])], rtol=1e-5, atol=1e-5)
+    rng = np.random.default_rng(0)
+    net = deep.Net(table["teams"].shape[2], table["ctx"].shape[1], 4, seed=1)
+    net.p["w"] = rng.normal(size=4).astype(np.float32)
+    T, C, S = table["teams"][:50], table["ctx"][:50], rng.normal(size=(50, 4)).astype(np.float32)
+    swapped = np.concatenate([T[:, 3:], T[:, :3]], axis=1)
+    np.testing.assert_allclose(net.forward(T, C, S), -net.forward(swapped, C, -S), atol=1e-4)
+
+
+def test_net_gradient_matches_finite_difference():
+    from frc import deep
+    rng = np.random.default_rng(3)
+    net = deep.Net(5, 2, 3, seed=2)
+    net.p = {k: v.astype(np.float64) for k, v in net.p.items()}
+    T, C, S, y = rng.normal(size=(20, 6, 5)), rng.normal(size=(20, 2)), rng.normal(size=(20, 3)), rng.integers(0, 2, 20)
+    loss = lambda: float(np.mean(np.logaddexp(0, net.forward(T, C, S)) - y * net.forward(T, C, S)))  # noqa
+    z, cache = net.forward(T, C, S, train=True)
+    grad = net.backward(cache, (1 / (1 + np.exp(-z)) - y) / len(y))
+    for name in net.p:
+        i = np.unravel_index(np.argmax(np.abs(grad[name])), grad[name].shape)
+        old = net.p[name][i]
+        net.p[name][i] = old + 1e-6
+        up = loss()
+        net.p[name][i] = old - 1e-6
+        down = loss()
+        net.p[name][i] = old
+        assert abs((up - down) / 2e-6 - grad[name][i]) < 1e-5, name

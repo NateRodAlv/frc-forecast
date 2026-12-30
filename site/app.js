@@ -379,6 +379,8 @@ function viewModel() {
   const trendUsed = m.trend_model_used || "trend", sdUsed = m.sd_model_used || "analog";
   const label = (name, isNew, used) => h("span", {}, isNew ? h("span", { class: "badge" }, "NEW") : null, used ? h("span", { class: "badge used" }, "IN USE") : null, name);
   const T2 = fb && fb.trend2, T3 = fb && fb.trend3;
+  const NEWER = [["trend4", "Trend v4: v3 averaged with a neural network"], ["trend4k", "Trend v4 + Kalman: also sees what the Kalman filter knew at season's end"],
+    ["net", "Neural network alone"], ["boost", "Boosted trees alone"]].filter(([k]) => fb && fb[k]);
   app.replaceChildren(h("h1", {}, "Model & validation"),
     h("p", { class: "muted small" }, h("span", { class: "badge" }, "NEW"), "marks an experimental model added alongside the original, which stays in every table so you can compare them. A NEW model only drives the forecasts when it beats the original in the backtest (", h("span", { class: "badge used" }, "IN USE"), " shows which one does)."),
     h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "1. Which rating model ranks teams best?"),
@@ -390,6 +392,7 @@ function viewModel() {
       h("p", { class: "muted small" }, "The season-stage blend (NEW) combines every rating model and changes how much it trusts each one as teams play more matches. It only affects match odds during a season, not team strengths or preseason forecasts, and is used only if it beats the model above."),
       table([{ label: "Method", left: true, render: (r) => label(r[0], r[1], r[2]) }, { label: "Log loss", render: (r) => r[3].toFixed(4) }],
         [["Selected rating model", false, !m.stage_blend.used, m.stage_blend.baseline_logloss], ["Season-stage blend", true, m.stage_blend.used, m.stage_blend.logloss]])) : null,
+    m.inseason_walk ? inseasonWalkCard(m.inseason_walk, "1c. Newer in-season models") : null,
     fb ? h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "2. Trajectory forecaster vs. baselines"),
       h("p", { class: "muted small" }, `Predicting each team's next-season strength, tested on ${fb.years.join(", ")} using only earlier seasons. RMSE in standard deviations; lower is better.`),
       table([{ label: "Method", left: true, render: (r) => label(r[0], r[1], r[2]) }, { label: "RMSE", render: (r) => r[3].toFixed(3) }, { label: "MAE", render: (r) => (r[4] == null ? "–" : r[4].toFixed(3)) }],
@@ -397,11 +400,13 @@ function viewModel() {
          ["Trend model (ridge + boosted trees)", false, trendUsed === "trend", fb.ridge.rmse, fb.ridge.mae],
          ...(T2 ? [["Trend v2: also sees how many matches last season's rating rests on, and the team's long-run level", true, trendUsed === "trend2", T2.rmse, T2.mae]] : []),
          ...(T3 ? [["Trend v3: also sees in-season form, playoff runs and awards", true, trendUsed === "trend3", T3.rmse, T3.mae]] : []),
+         ...NEWER.map(([k, l]) => [l, true, trendUsed === k, fb[k].rmse, fb[k].mae]),
          ["Analog teams (same age band + history length)", false, false, fb.analog.rmse, fb.analog.mae],
          ...(fb.analog_nomatch ? [["Analog teams, no age matching", false, false, fb.analog_nomatch.rmse, fb.analog_nomatch.mae]] : []),
          [`Blend: Trend + analogs (analog weight ${fb.blend.analog_weight})`, false, trendUsed === "trend", fb.blend.rmse, null],
          ...(T2 && fb.blend2 ? [[`Blend: Trend v2 + analogs (analog weight ${fb.blend2.analog_weight})`, true, trendUsed === "trend2", fb.blend2.rmse, null]] : []),
-         ...(T3 && fb.blend3 ? [[`Blend: Trend v3 + analogs (analog weight ${fb.blend3.analog_weight})`, true, trendUsed === "trend3", fb.blend3.rmse, null]] : [])]),
+         ...(T3 && fb.blend3 ? [[`Blend: Trend v3 + analogs (analog weight ${fb.blend3.analog_weight})`, true, trendUsed === "trend3", fb.blend3.rmse, null]] : []),
+         ...NEWER.filter(([k]) => fb["blend_" + k]).map(([k, l]) => [`Blend: ${l.split(":")[0]} + analogs (analog weight ${fb["blend_" + k].analog_weight})`, true, trendUsed === k, fb["blend_" + k].rmse, null])]),
       h("p", { class: "muted small" }, `10–90% analog interval coverage: ${pct(fb.analog_interval_coverage_10_90, 0)} (ideal 80%). The forecaster only leans on analogs as much as the backtest justifies.`),
       fb.by_age ? h("div", {}, h("p", { class: "muted small" }, "Error by team age (RMSE, lower is better):"),
         table([{ label: "Age", left: true, render: (r) => r[0] }, { label: "Team-seasons", render: (r) => r[1].n }, { label: "Persistence", render: (r) => r[1].persist.toFixed(3) },
@@ -481,7 +486,7 @@ function yearTable(replays) {
     { label: "Season", left: true, render: (r) => r.year },
     { label: "History", tip: "Earlier played seasons the model learned from", render: (r) => r.history_seasons ?? "–" },
     { label: "Strength error", tip: "Forecast RMSE vs. 'same as last year' RMSE (lower is better)", render: (r) => (r.strength ? `${r.strength.rmse_forecast.toFixed(3)} vs ${r.strength.rmse_persistence.toFixed(3)}` : "–") },
-    ...["trend", "trend2", "trend3"].map((key) => ({ label: { trend: "Trend err.", trend2: "v2 err. (NEW)", trend3: "v3 err. (NEW)" }[key], tip: "Strength forecast RMSE for this model (lower is better)",
+    ...["trend", "trend2", "trend3", "trend4", "trend4k"].map((key) => ({ label: { trend: "Trend err.", trend2: "v2 err. (NEW)", trend3: "v3 err. (NEW)", trend4: "v4 err. (NEW)", trend4k: "v4+K err. (NEW)" }[key], tip: "Strength forecast RMSE for this model (lower is better)",
       render: (r) => { const x = (r.forecasters || []).find((f) => f.key === key); return x ? x.rmse.toFixed(3) : "–"; } })),
     { label: "Match acc.", tip: "Qualification matches called correctly from preseason strengths", render: (r) => (r.matches ? pct(r.matches.accuracy) : "–") },
     { label: "Log loss", tip: "Match log loss: lower is better; a coin flip scores 0.693", render: (r) => (r.matches ? r.matches.logloss.toFixed(4) : "–") },
@@ -522,6 +527,18 @@ function inseasonCard(x) {
 
 const insightCards = (x) => [x.inseason_models ? inseasonCard(x.inseason_models) : null, x.forecasters ? forecasterCard(x.forecasters) : null, x.tiers ? tierCard(x.tiers) : null, x.points ? pointsCard(x.points) : null].filter(Boolean);
 
+function inseasonWalkCard(x, title) {
+  const rows = x.models.slice().sort((a, b) => x.pooled[a.key].logloss - x.pooled[b.key].logloss);
+  const name = (m) => h("span", {}, m.new ? h("span", { class: "badge" }, "NEW") : null, m.label);
+  const years = x.seasons.map((s) => s.year);
+  return chartCard(title, `Ways of setting match odds during a season, each trained only on the ${x.train_seasons} seasons before the one it predicts. ${x.n.toLocaleString()} matches in ${yrs(years)}. Shorter bar = better percentages (log loss).`,
+    barChart(rows.map((m) => ({ label: name(m), value: x.pooled[m.key].logloss })), (v) => v.toFixed(4)),
+    table([{ label: "Model", left: true, render: name }, { label: "Log loss", render: (m) => x.pooled[m.key].logloss.toFixed(4) },
+      { label: "Brier", render: (m) => x.pooled[m.key].brier.toFixed(4) }, { label: "Accuracy", render: (m) => pct(x.pooled[m.key].acc, 2) },
+      { label: "Seasons it was best", render: (m) => x.seasons.filter((s) => x.models.every((o) => s.models[m.key].logloss <= s.models[o.key].logloss)).length }], rows),
+    h("p", { class: "muted small" }, "Going into next season, the backtest would trust: ", h("b", {}, (x.models.find((m) => m.key === x.chosen_next) || {}).label || x.chosen_next), ". These only set match odds; team strengths and preseason forecasts do not use them."));
+}
+
 function pooledView(p) {
   const out = [h("h2", {}, `All replayed seasons combined (${yrs(p.seasons)})`),
     h("p", { class: "muted" }, "Every season below, pooled into one score. Seasons are weighted by how many matches / teams / events they contain.")];
@@ -551,6 +568,7 @@ async function viewScorecard() {
   }
   if (!replays.length) parts.push(h("p", { class: "muted" }, `No replay available (a season needs at least ${n.min_seasons ?? 4} earlier seasons of data to be replayed).`));
   else {
+    if (sc.inseason_walk) parts.push(inseasonWalkCard(sc.inseason_walk, "In-season models, newest comparison"));
     if (sc.pooled) parts.push(...pooledView(sc.pooled));
     parts.push(h("h2", {}, "Year by year"), h("p", { class: "muted small" }, "Strength error is forecast vs. 'same as last year' (lower is better). Event win, Finalist, DCMP and Worlds are skill vs. guessing the base rate (higher is better; '–' means not scored, see the notes below). Hover a heading for details."), h("div", { class: "card" }, yearTable(replays)));
     [...replays].sort((a, b) => b.year - a.year).forEach((r) => parts.push(h("details", { class: "card" }, h("summary", {}, `${r.year}: full detail`), ...replayView(r))));
@@ -581,28 +599,26 @@ async function viewComparison() {
   }
 
   const models = data.models || {};
-  const fmt = (m, key, digits = 4) => m && m[key] != null ? (key === "accuracy" || key === "ece" ? pct(m[key], 2) : m[key].toFixed(digits)) : "–";
-  const modelOrder = [
-    ["frc_stage", "FRC Forecast · season-stage blend"],
-    ["frc_current", "FRC Forecast · rating blend"],
-    ["statbotics_epa", "Statbotics · EPA"],
-  ];
-  const cards = modelOrder.map(([key, label]) => {
-    const m = models[key] || {};
-    return h("div", { class: "card stat" }, h("b", {}, label),
-      h("div", { class: "grid" },
-        h("div", {}, h("span", { class: "muted small" }, "Accuracy"), h("b", {}, fmt(m, "accuracy") )),
-        h("div", {}, h("span", { class: "muted small" }, "Brier"), h("b", {}, fmt(m, "brier"))),
-        h("div", {}, h("span", { class: "muted small" }, "Log loss"), h("b", {}, fmt(m, "logloss")))),
-      h("p", { class: "muted small" }, `${(m.n || 0).toLocaleString()} shared matches · ECE ${fmt(m, "ece")}`));
-  });
-
-  const pairedNames = {
-    frc_stage_vs_statbotics: "Season-stage blend vs. Statbotics",
-    frc_current_vs_statbotics: "Rating blend vs. Statbotics",
+  const names = {
+    frc_current: "Rating blend", frc_stage: "Season-stage blend", frc_kalman: "Kalman filter (NEW)",
+    frc_state: "Blend + Kalman state (NEW)", frc_gbm: "Boosted-tree stacker (NEW)", frc_mlp: "Plain neural stacker (NEW)",
+    frc_deep: "Six-robot neural net (NEW)", statbotics_epa: "Statbotics · EPA",
   };
+  const keys = Object.keys(models);
+  const ours = keys.filter((k) => k !== "statbotics_epa");
+  // headline model: our lowest log loss on the shared matches (stated as such on the page)
+  const best = ours.slice().sort((a, b) => models[a].logloss - models[b].logloss)[0] || "frc_stage";
+  const fmt = (m, key, digits = 4) => m && m[key] != null ? (key === "accuracy" || key === "ece" ? pct(m[key], 2) : m[key].toFixed(digits)) : "–";
+  const overallTable = table([
+    { label: "Model", left: true, render: (k) => h("span", {}, (k === "statbotics_epa" ? "" : "FRC Forecast · ") + (names[k] || k), k === best ? h("span", { class: "pill up" }, "lowest log loss here") : null) },
+    { label: "Accuracy", render: (k) => fmt(models[k], "accuracy") },
+    { label: "Brier", render: (k) => fmt(models[k], "brier") },
+    { label: "Log loss", render: (k) => fmt(models[k], "logloss") },
+    { label: "ECE", tip: "Expected calibration error (lower is better)", render: (k) => fmt(models[k], "ece") },
+  ], keys.slice().sort((a, b) => models[a].logloss - models[b].logloss));
+
   const pairedRows = Object.entries(data.paired || {}).map(([key, metrics]) => ({
-    comparison: pairedNames[key] || key,
+    comparison: (names[key.replace("_vs_statbotics", "")] || key) + " vs. Statbotics",
     accuracy: metrics.accuracy,
     brier: metrics.brier,
     logloss: metrics.logloss,
@@ -621,10 +637,10 @@ async function viewComparison() {
   ], pairedRows);
 
   const yearRows = (data.by_year || []).map((row) => ({
-    year: row.year, n: row.metrics.frc_stage?.n || row.metrics.statbotics_epa?.n || 0,
-    frcAcc: row.metrics.frc_stage?.accuracy, sbAcc: row.metrics.statbotics_epa?.accuracy,
-    frcBrier: row.metrics.frc_stage?.brier, sbBrier: row.metrics.statbotics_epa?.brier,
-    frcLoss: row.metrics.frc_stage?.logloss, sbLoss: row.metrics.statbotics_epa?.logloss,
+    year: row.year, n: row.metrics[best]?.n || row.metrics.statbotics_epa?.n || 0,
+    frcAcc: row.metrics[best]?.accuracy, sbAcc: row.metrics.statbotics_epa?.accuracy,
+    frcBrier: row.metrics[best]?.brier, sbBrier: row.metrics.statbotics_epa?.brier,
+    frcLoss: row.metrics[best]?.logloss, sbLoss: row.metrics.statbotics_epa?.logloss,
   }));
   const yearTable = table([
     { label: "Season", left: true, render: (r) => r.year },
@@ -646,9 +662,9 @@ async function viewComparison() {
   };
   const splitRows = Object.entries(data.slices || {}).map(([key, item]) => ({
     label: splitLabels[key] || key, n: item.n,
-    frcAcc: item.metrics?.frc_stage?.accuracy, sbAcc: item.metrics?.statbotics_epa?.accuracy,
-    frcLoss: item.metrics?.frc_stage?.logloss, sbLoss: item.metrics?.statbotics_epa?.logloss,
-    frcBrier: item.metrics?.frc_stage?.brier, sbBrier: item.metrics?.statbotics_epa?.brier,
+    frcAcc: item.metrics?.[best]?.accuracy, sbAcc: item.metrics?.statbotics_epa?.accuracy,
+    frcLoss: item.metrics?.[best]?.logloss, sbLoss: item.metrics?.statbotics_epa?.logloss,
+    frcBrier: item.metrics?.[best]?.brier, sbBrier: item.metrics?.statbotics_epa?.brier,
   }));
   const splitTable = table([
     { label: "Match subset", left: true, render: (r) => r.label },
@@ -661,8 +677,7 @@ async function viewComparison() {
     { label: "EPA log loss", render: (r) => r.sbLoss == null ? "–" : r.sbLoss.toFixed(4) },
   ], splitRows);
 
-  const calibrationModels = ["frc_stage", "statbotics_epa"];
-  const calStage = data.calibration?.frc_stage || [];
+  const calStage = data.calibration?.[best] || [];
   const calStat = data.calibration?.statbotics_epa || [];
   const calRows = calStage.map((bin, i) => ({
     range: bin.range, n: bin.n,
@@ -685,10 +700,11 @@ async function viewComparison() {
     "All probabilities are pre-match. Qualification and elimination matches are shown separately; ties, offseason matches, missing probabilities, alliance mismatches and score mismatches are excluded.",
     "Confidence intervals resample whole events, stratified by season. Each paired difference is FRC Forecast minus Statbotics on the same matches.",
     "For accuracy, a positive difference favours FRC Forecast. For Brier and log loss, a negative difference favours FRC Forecast. An interval spanning zero does not establish a clear winner.",
-    "The FRC Forecast season-stage model is re-selected using only seasons before the replayed season. Statbotics uses its stored EPA match prediction. Historical predictions are not recalculated using final season ratings.",
+    "Every FRC Forecast model is fitted using only seasons before the one it predicts. The models marked NEW after the Kalman filter are trained on the eight seasons before it. Statbotics uses its stored EPA match prediction.",
+    "The headline model was picked on these same matches, so its lead is a little optimistic. The Scorecard shows the choice the backtest would have made in advance.",
   ];
   const failed = (data.failed_years || []).map((x) => `${x.year || "API"}: ${x.error}`).join(" · ");
-  app.replaceChildren(
+  app.replaceChildren(...[
     h("h1", {}, "Model comparison"),
     h("p", { class: "muted" }, `Walk-forward, pre-match probabilities · ${(data.years || []).join(", ")} · refreshed ${data.generated ? new Date(data.generated).toLocaleString() : "–"}`),
     h("div", { class: "row" }, h("span", { class: "pill " + (data.status === "complete" ? "up" : "") }, statusLabel),
@@ -696,12 +712,13 @@ async function viewComparison() {
       h("a", { href: "data/comparison_matches.csv", download: "frc-forecast-statbotics-matches.csv" }, "Download matched predictions")),
     data.message ? h("div", { class: "card" }, h("p", { class: "muted" }, data.message)) : null,
     h("h2", {}, "Overall results"),
-    h("p", { class: "muted small" }, "Every model below is scored on the same joined match set. Higher accuracy is better; lower Brier and log loss are better."),
-    h("div", { class: "grid" }, cards),
+    h("p", { class: "muted small" }, "Every model is scored on the same joined matches. Higher accuracy is better; lower Brier, log loss and ECE are better."),
+    overallTable,
     h("h2", {}, "Paired differences with 95% confidence intervals"),
     h("p", { class: "muted small" }, "Event-cluster bootstrap, stratified by season. Deltas are FRC Forecast minus Statbotics. The interval is more useful than a tiny difference in headline accuracy."),
     pairedTable,
     h("h2", {}, "Year-by-year"),
+    h("p", { class: "muted small" }, `"FRC" in the tables below is the ${names[best] || best}.`),
     yearTable,
     h("h2", {}, "Qualification, playoffs and match stage"),
     splitTable,
@@ -713,7 +730,7 @@ async function viewComparison() {
       h("p", { class: "muted small" }, `Exact key matches: ${(scope.exact_key_matches || 0).toLocaleString()}; missing Statbotics key: ${(scope.missing_statbotics_key || 0).toLocaleString()}; missing probability: ${(scope.missing_statbotics_probability || 0).toLocaleString()}; alliance mismatches: ${(scope.alliance_mismatches || 0).toLocaleString()}; score mismatches: ${(scope.score_mismatches || 0).toLocaleString()}.`),
       failed ? h("p", { class: "neg small" }, "Source issues: " + failed) : null,
       h("p", { class: "muted small" }, "Sources: ", link("https://statbotics.popcornpenguins.com/", "Statbotics"), " · ", link("https://www.thebluealliance.com/", "The Blue Alliance"), "." ))
-  );
+  ].filter(Boolean));
 }
 
 // ---------- router

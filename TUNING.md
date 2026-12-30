@@ -142,3 +142,22 @@ Weights are refitted on all earlier seasons once the blend passes its test. In t
 beat the current ensemble in all 7 seasons where it was used; pooled over all 11 scored seasons, match log loss was
 0.5537 -> 0.5497 as used (accuracy 71.7% -> 71.9%). It was blocked in 2008-11; note that 2008 and 2010 would have been
 worse with it, which is what the gate is for.
+
+## 8. Kalman filter rating model (`backend/frc/kalman.py`)
+Each team's contribution is a mean and a variance, updated after every match; teams at an event are estimated jointly.
+Scores are divided by the running season mean (no look-ahead) and compressed with a 0.7 power. Settings were random-
+searched on 2009-14 and checked on 2015-19 (2002-2019 data dump). Log loss 2015-19: Kalman 0.549, best earlier single
+rating model (pridge_seeded) 0.552. The untuned starting point scored 0.547 there, so the search itself did not help
+on held-out seasons; both points stay in the grid and model selection picks on training seasons.
+
+## 9. Newer in-season models (`backend/frc/deep.py`)
+All are walk-forward: a season is predicted by models trained on the eight seasons before it. Pooled 2011-18
+(end-to-end run), log loss / accuracy: season-stage blend .5413 / 72.4%, blend + Kalman state .5368 / 72.7%, plain
+neural stacker .5370 / 72.7%, boosted-tree stacker .5372 / 72.8%, six-robot net .5359 / 72.8%. That is about 1% lower
+log loss: real, but not large. Changing the net's size, learning rate, dropout and epochs moved 2015-19 log loss by
+less than 0.002, so the remaining error is mostly match-to-match noise given these inputs.
+
+## 10. Newer preseason forecasters
+Neural net, boosted trees, Trend v4 (v3 + net) and v4 + Kalman season-end state. Walk-forward RMSE 2015-18
+(end-to-end run): v3 .7434, v4 .7419, v4+Kalman .7424, net .7426, boost .7470. None clears the margin over v3, so v3
+still drives the forecast. They are listed on the Model page and scorecard.

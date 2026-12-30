@@ -16,6 +16,8 @@ from collections import defaultdict
 
 import numpy as np
 
+from .kalman import Kalman
+
 QUAL = ("qm",)
 
 
@@ -331,6 +333,7 @@ def _mk(kind):
 
 
 MODELS = {"elo": Elo, "elo_plain": PlainElo, "ac_elo": ACElo, "epa": EPA, "bt": BT,
+          "kalman": Kalman,
           "pridge": _mk("pridge"), "ropr": _mk("ropr"), "wopr": _mk("wopr"), "lasso": _mk("lasso"), "dpr": _mk("dpr")}
 
 
@@ -425,7 +428,14 @@ class SeededEPA(SeedMixin, EPA):
         self.e[t] += d
 
 
-SEEDED = {"pridge_seeded": _seeded_reg("pridge"), "dpr_seeded": _seeded_reg("dpr"), "epa_seeded": SeededEPA}
+class SeededKalman(Kalman):
+    """NEW. The Kalman filter with its season priors pulled toward the preseason forecast (it reads data["seeds"]
+    itself, so it needs no SeedMixin)."""
+    name = "kalman_seeded"
+
+
+SEEDED = {"pridge_seeded": _seeded_reg("pridge"), "dpr_seeded": _seeded_reg("dpr"), "epa_seeded": SeededEPA,
+          "kalman_seeded": SeededKalman}
 MODELS.update(SEEDED)
 
 # Hyperparameters were tuned by random search + local refinement on seasons 2016-2023 (mean per-year log loss),
@@ -446,6 +456,10 @@ GRID = {
     "ropr": [{"lam": 1.5}, {"lam": 2.0}],
     "wopr": [{"lam": l, "decay": 0.96} for l in (1.5, 5.0)],
     "lasso": [{"alpha": a} for a in (0.004, 0.012)],
+    # NEW. Kalman filter without a preseason forecast (mix 0). Settings as for kalman_seeded below.
+    "kalman": [{"v0": 0.084, "q": 4.4e-05, "q_ev": 0.028, "r": 0.75, "rs": 1.4, "carry": 1.0, "mix": 0.0, "voff": 0.155,
+                "clip": 4.5, "adapt": 0.0156, "rookie_v": 0.62, "playoff_r": 1.26, "kappa": 1.31, "power": 0.7,
+                "win_bonus": 0.043, "defense": 0.0048}],
     "dpr": [{"lam": 5.8, "carry": 0.65, "eta": 0.835, "decay": 1.0},
             {"lam": 5.4, "carry": 0.63, "eta": 0.86, "decay": 0.998},
             {"lam": 4.0, "carry": 0.7}],
@@ -457,6 +471,11 @@ GRID = {
 # point beat the unsearched one on the search seasons but NOT on 2024-26 (the gain is the seeding itself), so both stay
 # in the race and model selection picks by training-season log loss as for every other model.
 GRID_SEEDED = {
+    # NEW. Searched on 2009-14, checked on 2015-19. The second point is the unsearched starting guess.
+    "kalman_seeded": [{"v0": 0.084, "q": 4.4e-05, "q_ev": 0.028, "r": 0.75, "rs": 1.4, "carry": 1.0, "mix": 0.78,
+                       "voff": 0.155, "clip": 4.5, "adapt": 0.0156, "rookie_v": 0.62, "playoff_r": 1.26, "kappa": 1.31,
+                       "power": 0.7, "win_bonus": 0.043, "defense": 0.0048},
+                      {"v0": 0.02, "q": 0.0003, "q_ev": 0.002, "r": 0.03, "carry": 0.8, "mix": 0.8, "power": 0.7}],
     "pridge_seeded": [{"lam": 3.92, "carry": 0.721, "eta": 0.974, "decay": 0.991, "every": 2, "mix": 0.906},
                       {"lam": 2.8, "carry": 0.86, "eta": 0.92, "decay": 0.987, "every": 4, "mix": 1.0}],
     "dpr_seeded": [{"lam": 6.32, "carry": 0.467, "eta": 0.908, "decay": 0.994, "mix": 0.87},
@@ -514,6 +533,8 @@ def run(model, data, years=None, offseason=False, on_match=None):
             r["n"] += 1
         if norm:
             model.update(red, blue, rs / ymean[y], bs / ymean[y])
+        elif getattr(model, "wants_level", False):
+            model.update(red, blue, rs, bs, playoff=m["lvl"] != "qm")
         else:
             model.update(red, blue, rs, bs)
     close_event()

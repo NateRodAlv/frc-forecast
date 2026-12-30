@@ -27,22 +27,29 @@ BACKEND = ROOT / "backend"
 sys.path.insert(0, str(BACKEND))
 
 import run as backend_run  # noqa: E402
-from frc import pipeline, ratings, stage_blend  # noqa: E402
+from frc import compare, deep, pipeline, stage_blend  # noqa: E402
+from frc.compare import export_frc_replay_rows  # noqa: E402
 
 API_BASE = os.environ.get("STATBOTICS_API_BASE", "https://api-statbotics.popcornpenguins.com/v3").rstrip("/")
 API_CACHE = ROOT / "data" / "statbotics_cache"
 FRC_CACHE = ROOT / "data" / "comparison_cache"
 SITE_DATA = ROOT / "site" / "data"
 PAGE_SIZE = 1000
-MODELS = ("frc_current", "frc_stage", "statbotics_epa")
+MODELS = ("frc_current", "frc_stage", "frc_kalman", "frc_state", "frc_gbm", "frc_mlp", "frc_deep", "statbotics_epa")
 LABELS = {
     "frc_current": "FRC Forecast — rating blend",
     "frc_stage": "FRC Forecast — season-stage blend",
+    "frc_kalman": "FRC Forecast — Kalman filter",
+    "frc_state": "FRC Forecast — blend + Kalman state",
+    "frc_gbm": "FRC Forecast — boosted-tree stacker",
+    "frc_mlp": "FRC Forecast — plain neural stacker",
+    "frc_deep": "FRC Forecast — six-robot neural net",
     "statbotics_epa": "Statbotics — EPA",
 }
 CSV_FIELDS = [
     "year", "event", "match_key", "level", "week", "red_teams", "blue_teams",
-    "actual_red_win", "frc_current", "frc_stage", "statbotics_epa",
+    "actual_red_win", "frc_current", "frc_stage", "frc_kalman", "frc_state", "frc_gbm", "frc_mlp", "frc_deep",
+    "statbotics_epa",
     "avg_team_matches_this_season", "avg_team_matches_at_event",
 ]
 
@@ -154,65 +161,6 @@ def fetch_statbotics_matches(year, session=None):
     return rows
 
 
-def _selected_rating_probability(selection, predictions, key):
-    """Apply the replay's selected single model or logit ensemble, without applying the stage layer."""
-    wrapper = {"selected": selection["selected"], "preds": predictions}
-    value = ratings.selected_match_p(wrapper, key)
-    return 0.5 if value is None else float(value)
-
-
-def export_frc_replay_rows(year, data, replay, main, features):
-    """Return every scored official match's two FRC pre-match probabilities."""
-    predictions = main["all_preds"]
-    replay_selection = replay["sel"]
-    stage = replay_selection.get("stage")
-    meta_by_key = {}
-    for event in data["events"]:
-        if event["year"] != year or event["type"] == 99:
-            continue
-        for match in data["matches"].get(event["key"], []):
-            meta_by_key[match["key"]] = (event, match)
-
-    keys = [
-        key for key, feature in features.items()
-        if feature[0] == year and feature[1] is not None and key in meta_by_key
-    ]
-    if not keys:
-        return []
-
-    current = [_selected_rating_probability(replay_selection, predictions, key) for key in keys]
-    stage_values = None
-    if stage and all(name in predictions for name in stage.get("members", [])):
-        stage_values = stage_blend.apply(stage, predictions, keys, features)
-
-    output = []
-    for i, key in enumerate(keys):
-        event, match = meta_by_key[key]
-        actual_red = int(features[key][1])
-        feature_vector = features[key][2]
-        season_matches = max(0.0, -8.0 * math.log(max(float(feature_vector[1]), 1e-12)))
-        event_matches = max(0.0, -4.0 * math.log(max(float(feature_vector[3]), 1e-12)))
-        output.append({
-            "year": int(year),
-            "event": event["key"],
-            "event_name": event.get("name", event["key"]),
-            "event_type": event.get("type"),
-            "week": event.get("week"),
-            "match_key": key,
-            "level": match["lvl"],
-            "red_teams": match["red"],
-            "blue_teams": match["blue"],
-            "red_score": match["rs"],
-            "blue_score": match["bs"],
-            "actual_red_win": actual_red,
-            "frc_current": current[i],
-            "frc_stage": float(stage_values[i]) if stage_values is not None else None,
-            "avg_team_matches_this_season": season_matches,
-            "avg_team_matches_at_event": event_matches,
-        })
-    return output
-
-
 def _event_fingerprint(year, data, rules, main, target_year):
     digest = hashlib.sha256()
     digest.update(backend_run.replay_fingerprint(year, data, rules, 1, main).encode())
@@ -228,6 +176,12 @@ def build_frc_predictions(data, target_year, years, rules, log=print):
     features = stage_blend.stage_features(data)
     FRC_CACHE.mkdir(parents=True, exist_ok=True)
     all_rows = []
+
+    # the NEWER in-season models, each season trained on earlier seasons only
+    walk = {}
+    if main.get("seeds"):
+        _, preds_by_year, _ = deep.evaluate(main, years, log=log)
+        walk = preds_by_year
 
     for year in years:
         fingerprint = _event_fingerprint(year, data, rules, main, target_year)
@@ -246,7 +200,7 @@ def build_frc_predictions(data, target_year, years, rules, log=print):
         _write_json(cache_file, {"fingerprint": fingerprint, "rows": rows})
         all_rows.extend(rows)
         log(f"  exported {len(rows):,} pre-match predictions")
-    return all_rows
+    return compare.add_models(all_rows, main, walk)
 
 
 def _match_result_scores(match):
@@ -351,6 +305,11 @@ def _calibration(rows, model):
     return result
 
 
+def active_models(rows, models=MODELS):
+    """The models that have a probability on every row, so all are scored on the same matches."""
+    return [m for m in models if rows and all(row.get(m) is not None for row in rows)]
+
+
 def _paired_event_bootstrap(rows, models, repetitions=5000, seed=20261230):
     """Stratified event-cluster bootstrap. Returns FRC-minus-Statbotics deltas and 95% CIs."""
     event_rows = defaultdict(list)
@@ -358,7 +317,8 @@ def _paired_event_bootstrap(rows, models, repetitions=5000, seed=20261230):
     for row in rows:
         event_rows[(row["year"], row["event"])].append(row)
     event_keys = sorted(event_rows)
-    if not event_keys:
+    models = active_models(rows, models)
+    if not event_keys or "statbotics_epa" not in models:
         return {}
 
     stats = np.zeros((len(event_keys), len(models), 4), dtype=float)
@@ -376,14 +336,9 @@ def _paired_event_bootstrap(rows, models, repetitions=5000, seed=20261230):
             stats[idx, j, 3] = np.sum(-(y * np.log(q) + (1 - y) * np.log(1 - q)))
 
     rng = np.random.default_rng(seed)
-    deltas = {
-        "frc_stage_vs_statbotics": {"accuracy": [], "brier": [], "logloss": []},
-        "frc_current_vs_statbotics": {"accuracy": [], "brier": [], "logloss": []},
-    }
-    comparisons = [
-        ("frc_stage_vs_statbotics", 1, 2),
-        ("frc_current_vs_statbotics", 0, 2),
-    ]
+    other = models.index("statbotics_epa")
+    comparisons = [(f"{m}_vs_statbotics", i, other) for i, m in enumerate(models) if i != other]
+    deltas = {name: {"accuracy": [], "brier": [], "logloss": []} for name, _, _ in comparisons}
     for _ in range(max(100, repetitions)):
         chosen = []
         for indices in year_indices.values():
@@ -411,16 +366,17 @@ def _paired_event_bootstrap(rows, models, repetitions=5000, seed=20261230):
     return output
 
 
-def _metrics_for_slice(rows):
-    return {model: _model_metrics(rows, model) for model in MODELS}
+def _metrics_for_slice(rows, models):
+    return {model: _model_metrics(rows, model) for model in models}
 
 
 def build_summary(rows, coverage, requested_years, failed_years, bootstrap=5000):
+    models = active_models(rows)
     by_year = []
     for year in requested_years:
         part = [row for row in rows if row["year"] == year]
         if part:
-            by_year.append({"year": year, "events": len({r["event"] for r in part}), "metrics": _metrics_for_slice(part)})
+            by_year.append({"year": year, "events": len({r["event"] for r in part}), "metrics": _metrics_for_slice(part, models)})
 
     qual = [row for row in rows if row["level"] == "qm"]
     playoffs = [row for row in rows if row["level"] != "qm"]
@@ -428,11 +384,11 @@ def build_summary(rows, coverage, requested_years, failed_years, bootstrap=5000)
     middle = [row for row in rows if 2 <= row["avg_team_matches_at_event"] < 5]
     late = [row for row in rows if row["avg_team_matches_at_event"] >= 5]
     slices = {
-        "qualification": {"n": len(qual), "metrics": _metrics_for_slice(qual)},
-        "playoffs": {"n": len(playoffs), "metrics": _metrics_for_slice(playoffs)},
-        "early_event": {"n": len(early), "metrics": _metrics_for_slice(early)},
-        "mid_event": {"n": len(middle), "metrics": _metrics_for_slice(middle)},
-        "late_event": {"n": len(late), "metrics": _metrics_for_slice(late)},
+        "qualification": {"n": len(qual), "metrics": _metrics_for_slice(qual, models)},
+        "playoffs": {"n": len(playoffs), "metrics": _metrics_for_slice(playoffs, models)},
+        "early_event": {"n": len(early), "metrics": _metrics_for_slice(early, models)},
+        "mid_event": {"n": len(middle), "metrics": _metrics_for_slice(middle, models)},
+        "late_event": {"n": len(late), "metrics": _metrics_for_slice(late, models)},
     }
     return {
         "generated": _now(),
@@ -451,11 +407,12 @@ def build_summary(rows, coverage, requested_years, failed_years, bootstrap=5000)
             "cluster_bootstrap_repetitions": max(100, bootstrap),
             "confidence_interval": "95% event-cluster bootstrap, stratified by season",
         },
-        "models": _metrics_for_slice(rows),
+        "models": _metrics_for_slice(rows, models),
+        "labels": {model: LABELS[model] for model in models},
         "paired": _paired_event_bootstrap(rows, MODELS, bootstrap),
         "by_year": by_year,
         "slices": slices,
-        "calibration": {model: _calibration(rows, model) for model in MODELS},
+        "calibration": {model: _calibration(rows, model) for model in models},
         "interpretation": {
             "accuracy": "Higher is better.",
             "brier": "Lower is better.",
@@ -483,6 +440,7 @@ def main():
     parser.add_argument("--target-year", type=int, default=int(os.environ.get("TARGET_YEAR", "2027")))
     parser.add_argument("--years", default="", help="Comma-separated completed seasons; default is the three before target-year.")
     parser.add_argument("--bootstrap", type=int, default=5000)
+    parser.add_argument("--frc-rows", default="", help="Probabilities already written by run.py; skips replaying.")
     args = parser.parse_args()
     years = sorted({int(x.strip()) for x in args.years.split(",") if x.strip()}) if args.years.strip() else list(range(args.target_year - 3, args.target_year))
     years = [year for year in years if year >= 2023 and year < args.target_year]
@@ -493,9 +451,16 @@ def main():
     print(f"Building paired comparison for seasons: {years}", flush=True)
 
     try:
-        data = backend_run.load_real(2002, args.target_year, lambda *items: print(*items, flush=True))
-        rules = json.loads((ROOT / "config" / "rules.json").read_text(encoding="utf-8"))
-        frc_rows = build_frc_predictions(data, args.target_year, years, rules, log=lambda *items: print(*items, flush=True))
+        saved = Path(args.frc_rows) if args.frc_rows else None
+        frc_rows = []
+        if saved and saved.exists():
+            frc_rows = [row for row in _read_json(saved)["rows"] if row["year"] in years]
+        if {row["year"] for row in frc_rows} == set(years):
+            print(f"Using {len(frc_rows):,} probabilities from {saved}", flush=True)
+        else:
+            data = backend_run.load_real(2002, args.target_year, lambda *items: print(*items, flush=True))
+            rules = json.loads((ROOT / "config" / "rules.json").read_text(encoding="utf-8"))
+            frc_rows = build_frc_predictions(data, args.target_year, years, rules, log=lambda *items: print(*items, flush=True))
 
         session = requests.Session()
         statbotics_rows = []

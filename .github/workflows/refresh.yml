@@ -19,7 +19,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -46,7 +46,7 @@ jobs:
         env:
           TBA_KEY: ${{ secrets.TBA_KEY }}
           TARGET_YEAR: ${{ vars.TARGET_YEAR || '2027' }}
-        run: python scripts/build_comparison.py --target-year ${{ vars.TARGET_YEAR || '2027' }} --bootstrap 5000
+        run: python scripts/build_comparison.py --target-year ${{ vars.TARGET_YEAR || '2027' }} --bootstrap 5000 --frc-rows data/comparison_cache/frc_rows.json
       - name: Export raw TBA responses for offline model tuning (manual runs only)
         # Only public TBA response bodies (data/cache/*.json). The API key is sent as a request header and never
         # written to disk, and the .etag files are left out. Download "tba-cache" from the run's summary page.

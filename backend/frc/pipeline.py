@@ -4,7 +4,7 @@ The same function serves the real forecast (target = next year) and the replay u
 import numpy as np
 from sklearn.linear_model import LogisticRegression
 
-from . import forecast, ratings, season_stats, simulate, stage_blend
+from . import forecast, kalman, ratings, season_stats, simulate, stage_blend
 
 
 def cut(data, before):
@@ -74,6 +74,7 @@ def build_forecast(data, target, rules, nsims=400, log=print, use_schedules=True
     # candidates; they drive the forecasts only if the best selection with them beats the unseeded one on the
     # held-out seasons by SEEDED_MARGIN, but they are listed on the Model page either way.
     seeded_info = {"used": False}
+    seeds = None
     all_preds = sel["preds"]
     if len(played) > 6:
         z0 = forecast.zscores(ratings.selected_strengths(sel), sel["counts"])
@@ -103,6 +104,8 @@ def build_forecast(data, target, rules, nsims=400, log=print, use_schedules=True
     pct = forecast.percentiles(z, counts)
     rookie = data.get("rookie", {})
     stats = season_stats.season_stats(train)
+    for key, state in kalman.season_states(train, ratings.GRID["kalman"][0]).items():
+        stats.setdefault(key, {})["kalman"] = state
     fb = (forecast.walk_forward(z, [y for y in played if y >= played[0] + 4][-4:], rookie, counts=counts, stats=stats)
           if len(played) > 6 else None)
     # NEW forecasters (Trend v2, variance model v2) sit beside the originals and are used only when they beat them
@@ -112,7 +115,14 @@ def build_forecast(data, target, rules, nsims=400, log=print, use_schedules=True
     # Trend v3 has to beat whichever of the two earlier forecasters would otherwise be used
     use_t3 = bool(fb and fb["trend3"]["rmse"] < fb["trend2" if use_t2 else "ridge"]["rmse"] - TREND3_MARGIN)
     trend = "trend3" if use_t3 else "trend2" if use_t2 else "trend"
-    w = fb[{"trend": "blend", "trend2": "blend2", "trend3": "blend3"}[trend]]["analog_weight"] if fb else 0.4
+    blend_of = {"trend": "blend", "trend2": "blend2", "trend3": "blend3", **{n: "blend_" + n for n in forecast.EXTRA}}
+    # the NEWER forecasters (neural net, boosted trees, v4, v4 + Kalman) take over only if the best of them beats
+    # whatever would otherwise be used by the same margin
+    if fb and all(n in fb for n in forecast.EXTRA):
+        best = min(forecast.EXTRA, key=lambda n: fb[n]["rmse"])
+        if fb[best]["rmse"] < fb["ridge" if trend == "trend" else trend]["rmse"] - TREND3_MARGIN:
+            trend = best
+    w = fb[blend_of[trend]]["analog_weight"] if fb else 0.4
     fc = forecast.predict_next(z, target, blend_w=w, rookie=rookie, counts=counts,
                                trend=trend, sd_model="sd2" if use_sd2 else "analog", stats=stats)
     rk_prior = forecast.rookie_prior(z, rookie)
@@ -139,7 +149,7 @@ def build_forecast(data, target, rules, nsims=400, log=print, use_schedules=True
     season = simulate.run_season(sim, target, tevents, data["event_teams"], strengths, rookie, sched, log)
     return {"target": target, "train": train, "played": played, "test_years": test_years, "sel": sel,
             "end_strength": end_strength, "counts": counts, "z": z, "pct": pct, "fb": fb, "blend_w": w, "fc": fc,
-            "trend_used": trend, "sd_used": "sd2" if use_sd2 else "analog", "seeded": seeded_info,
+            "trend_used": trend, "sd_used": "sd2" if use_sd2 else "analog", "seeded": seeded_info, "seeds": seeds,
             "all_preds": all_preds, "rookie_prior": rk_prior, "beta": beta, "tevents": tevents, "strengths": strengths, "n_prior": n_prior,
             "sched": sched, "season": season}
 

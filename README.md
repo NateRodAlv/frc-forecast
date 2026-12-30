@@ -56,6 +56,11 @@ which seasons are clean ("Tuning" column). Replay uses the actual event rosters 
 preseason); "made Worlds / DCMP" is judged by attendance, which ignores declines and waitlist moves; forecasts do **not** yet
 update as the target season is played.
 
+## Newer models
+`backend/frc/kalman.py` (Kalman filter rating), `backend/frc/deep.py` (six-robot neural net and the other in-season
+stackers) and the extra forecasters in `backend/frc/forecast.py`. In-season models set match odds only. Every one is
+scored walk-forward on the Model, Scorecard and Comparison pages. Measured gains are in TUNING.md sections 8-10.
+
 ## Model comparison tab
 
 The Comparison tab is rebuilt by the same GitHub Actions workflow that refreshes the site. It replays the latest

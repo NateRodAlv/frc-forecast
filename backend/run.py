@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from frc import forecast, insights, pipeline, ratings, score, stage_blend  # noqa: E402
+from frc import compare, deep, forecast, insights, pipeline, ratings, score, stage_blend  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "site" / "data"
@@ -94,6 +94,8 @@ def load_real(start, target, log):
 
 
 REPLAY_CACHE = ROOT / "data" / "replay_cache"
+COMPARISON_ROWS = ROOT / "data" / "comparison_cache" / "frc_rows.json"
+INSEASON_SEASONS = 8      # how many recent seasons the newer in-season models are walk-forward tested on
 
 
 def replay_fingerprint(y, data, rules, nsims, main):
@@ -241,6 +243,9 @@ def main():
                                          "scale_factors_chosen_with": list(pipeline.SCALE_FACTORS_CHOSEN_WITH),
                                          "double_elim_from": pipeline.DOUBLE_ELIM_FROM,
                                          "advancement_years": rules.get("scorecard_advancement_years", [])}}
+    compare_rows = []
+    wanted = compare.comparison_years(a.target_year)
+    COMPARISON_ROWS.unlink(missing_ok=True)          # never leave an older run's numbers for the comparison step
     if not a.no_replay and played_years:
         only = {int(x) for x in a.replay_years.split(",") if x.strip()} or None
         todo, scorecard["skipped"] = replayable_years(played_years, a.target_year, a.replay_min_seasons, only)
@@ -250,17 +255,21 @@ def main():
             try:
                 if fp and cf.exists():
                     saved = json.loads(cf.read_text())
-                    if saved.get("fingerprint") == fp:
+                    if saved.get("fingerprint") == fp and (y not in wanted or "rows" in saved):
                         log(f"=== replay {y}: unchanged inputs, reusing saved result ===")
                         scorecard["replays"].append(saved["scorecard"])
+                        compare_rows += saved.get("rows", [])
                         continue
                 log(f"=== replay: forecasting {y} using only seasons before it ===")
                 rep = pipeline.build_forecast(data, y, rules, a.nsims, log, use_schedules=False, seed=2)
                 sc = make_scorecard(rep, data, M, rules)
                 scorecard["replays"].append(sc)
+                rows = (compare.export_frc_replay_rows(y, data, rep, M, stage_blend.stage_features(data))
+                        if y in wanted else [])
+                compare_rows += rows
                 if fp:
                     REPLAY_CACHE.mkdir(parents=True, exist_ok=True)
-                    cf.write_text(json.dumps({"fingerprint": fp, "scorecard": sc}, default=jdefault))
+                    cf.write_text(json.dumps({"fingerprint": fp, "scorecard": sc, "rows": rows}, default=jdefault))
             except Exception as ex:  # one bad season must not sink the whole refresh
                 log(f"replay of {y} failed:\n{traceback.format_exc()}")
                 scorecard["skipped"].append({"year": y, "reason": f"replay failed: {type(ex).__name__}: {ex}"})
@@ -268,6 +277,24 @@ def main():
         scorecard["pooled"] = score.pool_replays(scorecard["replays"])
         if scorecard["pooled"]:
             scorecard["pooled"].update(insights.pool(scorecard["replays"]))
+    # ---- NEW in-season models (Kalman state, stackers, six-robot net), tested season by season
+    inseason = None
+    if M["seeds"] and played_years:
+        try:
+            log("=== in-season models: walk-forward test ===")
+            inseason, walk, _ = deep.evaluate(M, played_years[-INSEASON_SEASONS:],
+                                              cache=None if a.synthetic or a.no_replay_cache else REPLAY_CACHE, log=log)
+            if compare_rows:
+                compare.add_models(compare_rows, M, walk)
+                COMPARISON_ROWS.parent.mkdir(parents=True, exist_ok=True)
+                COMPARISON_ROWS.write_text(json.dumps({"rows": compare_rows}, default=jdefault))
+            if inseason:
+                for k, _ in deep.INSEASON:
+                    log(f"  {k}: log loss {inseason['pooled'][k]['logloss']:.4f}, acc {inseason['pooled'][k]['acc']:.4f}")
+        except Exception:  # the newer models must never sink the refresh
+            log(f"in-season model test failed:\n{traceback.format_exc()}")
+    scorecard["inseason_walk"] = inseason
+
     live_ev = score.score_events(a.target_year, data, season["events"], "double")
     live_m = score.score_matches(a.target_year, data, strengths, beta)
     if live_ev["events"] or live_m:
@@ -325,7 +352,8 @@ def main():
                 "has_schedule": e["key"] in sched, "sim": season["events"].get(e["key"])}
                for e in data["events"] if e["year"] >= (cur_year or a.target_year)]
     stage = sel.get("stage")
-    meta = {"stage_blend": ({"used": stage["used"], "baseline_logloss": stage["baseline_logloss"], **stage["test"]} if stage else None),
+    meta = {"inseason_walk": inseason,
+            "stage_blend": ({"used": stage["used"], "baseline_logloss": stage["baseline_logloss"], **stage["test"]} if stage else None),
             "generated": dt.datetime.now(dt.timezone.utc).isoformat(), "target_year": a.target_year, "double_elim_from": pipeline.DOUBLE_ELIM_FROM,
             "synthetic": a.synthetic, "best_rating_model": model_label, "selected_model": selected,
             "rating_leaderboard": [{**r, "new": "_seeded" in r["model"] or any("_seeded" in m["model"] for m in r.get("members", []))}

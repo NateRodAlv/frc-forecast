@@ -180,15 +180,15 @@ def features_v3(team, ser, age, counts, stats):
     return np.r_[features_v2(team, ser, age, counts), extra]
 
 
-def build_pairs_v3(h, counts, stats, rookie=None, first_year=None, max_target=None):
-    """Same pairs, in the same order, as build_pairs, with the v3 feature columns."""
+def build_pairs_v3(h, counts, stats, rookie=None, first_year=None, max_target=None, features_fn=None):
+    """Same pairs, in the same order, as build_pairs, with the v3 feature columns (or those of `features_fn`)."""
     X, y = [], []
     for t, ser in h.items():
         rk = rookie_of(t, ser, rookie, first_year if first_year is not None else ser[0][0] - 1)
         for i in range(len(ser) - 1):
             if max_target is not None and ser[i + 1][0] > max_target:
                 continue
-            X.append(features_v3(t, ser[: i + 1], age_at(ser[i][0], rk), counts, stats))
+            X.append((features_fn or features_v3)(t, ser[: i + 1], age_at(ser[i][0], rk), counts, stats))
             y.append(ser[i + 1][1])
     return np.array(X), np.array(y)
 
@@ -284,6 +284,74 @@ class Trend3:
 
     def predict(self, X):
         return 0.5 * self.ridge.predict(np.c_[_top_terms(X[:, :NB]), X[:, NB:]]) + 0.5 * self.forest.predict(X)
+
+
+def features_v4(team, ser, age, counts, stats):
+    """features_v3 plus what the Kalman filter knew at the end of last season (stats[(team, year)]["kalman"], see
+    kalman.season_states): its rating against the season rating, its uncertainty, in-season and year-on-year change."""
+    y, v = ser[-1]
+    get = lambda yy: ((stats or {}).get((team, yy)) or {}).get("kalman")
+    now = get(y) or (v, 0.5, 0.0)
+    before = (get(ser[-2][0]) if len(ser) > 1 else None) or now
+    return np.r_[features_v3(team, ser, age, counts, stats), now[0] - v, now[1], now[2], now[0] - before[0]]
+
+
+class Net:
+    """NEW. A small neural network (the average of five fits) on the v3 or v4 columns."""
+
+    def __init__(self, hidden=32, alpha=1.0, seeds=5):
+        self.hidden, self.alpha, self.seeds = hidden, alpha, seeds
+
+    def fit(self, X, y):
+        from sklearn.neural_network import MLPRegressor
+        self.mu, self.sd = X.mean(0), X.std(0) + 1e-9
+        A = self._scale(X)
+        self.nets = [MLPRegressor(hidden_layer_sizes=(self.hidden,), alpha=self.alpha, batch_size=256,
+                                  learning_rate_init=3e-3, max_iter=80, early_stopping=True, n_iter_no_change=8,
+                                  random_state=s).fit(A, y) for s in range(self.seeds)]
+        return self
+
+    def _scale(self, X):
+        return np.clip((X - self.mu) / self.sd, -5, 5)
+
+    def predict(self, X):
+        A = self._scale(X)
+        return np.mean([n.predict(A) for n in self.nets], axis=0)
+
+
+class Boost:
+    """NEW. Boosted trees alone on the v3 columns (kept for comparison: weaker than the blends so far)."""
+
+    def fit(self, X, y):
+        self.m = _gbm(max_depth=3, learning_rate=0.03, max_iter=300, min_samples_leaf=60, l2_regularization=3.0,
+                      random_state=0).fit(X, y)
+        return self
+
+    def predict(self, X):
+        return self.m.predict(X)
+
+
+class Trend4:
+    """NEW. Trend v3 averaged with the neural network. Given features_v4 columns it is the "v4 + Kalman" model."""
+
+    def fit(self, X, y):
+        self.a, self.b = Trend3().fit(X, y), Net().fit(X, y)
+        self.resid_sd = self.a.resid_sd
+        return self
+
+    def predict(self, X):
+        return 0.5 * self.a.predict(X) + 0.5 * self.b.predict(X)
+
+
+# The NEWER forecasters: name -> (model class, True if it takes the Kalman columns)
+EXTRA = {"net": (Net, False), "boost": (Boost, False), "trend4": (Trend4, False), "trend4k": (Trend4, True)}
+
+
+def fit_extra(name, h, counts, stats, rookie, first_year, max_target=None):
+    """Fit one of the EXTRA forecasters on pairs up to `max_target`."""
+    cls, kal = EXTRA[name]
+    X, y = build_pairs_v3(h, counts, stats, rookie, first_year, max_target, features_v4 if kal else features_v3)
+    return cls().fit(X, y)
 
 
 def oof_residuals(X, y, ty, folds=5):
@@ -422,7 +490,7 @@ def walk_forward(z, test_years, rookie=None, k=60, counts=None, stats=None):
         Xtr, ytr, mtr = build_pairs(h, rookie, first_year, max_target=ty - 1)
         if len(Xtr) < 200:
             continue
-        Xte, yte, bands, lcs, Xte2, Xte3 = [], [], [], [], [], []
+        Xte, yte, bands, lcs, Xte2, Xte3, Xte4 = [], [], [], [], [], [], []
         for t, ser in h.items():
             yrs = [a for a, _ in ser]
             if ty in yrs:
@@ -436,6 +504,7 @@ def walk_forward(z, test_years, rookie=None, k=60, counts=None, stats=None):
                         Xte2.append(features_v2(t, sub, age, counts))
                         if stats is not None:
                             Xte3.append(features_v3(t, sub, age, counts, stats))
+                            Xte4.append(features_v4(t, sub, age, counts, stats))
         if len(Xte) < 50:
             continue
         Xte, yte = np.array(Xte), np.array(yte)
@@ -455,6 +524,9 @@ def walk_forward(z, test_years, rookie=None, k=60, counts=None, stats=None):
             if stats is not None:
                 X3tr, y3tr = build_pairs_v3(h, counts, stats, rookie, first_year, max_target=ty - 1)
                 row["trend3"] = Trend3().fit(X3tr, y3tr).predict(np.array(Xte3))
+                for name, (_, kal) in EXTRA.items():
+                    model = fit_extra(name, h, counts, stats, rookie, first_year, ty - 1)
+                    row[name] = model.predict(np.array(Xte4 if kal else Xte3))
         rows.append(row)
     if not rows:
         return None
@@ -510,6 +582,14 @@ def walk_forward(z, test_years, rookie=None, k=60, counts=None, stats=None):
         for name, d in out["by_age"].items():
             m = bands == name
             d["trend3"] = float(np.sqrt(np.mean((y[m] - p3[m]) ** 2)))
+        for name in EXTRA:
+            p = cat(name)
+            out[name] = {"mae": float(np.mean(np.abs(y - p))), "rmse": float(np.sqrt(np.mean((y - p) ** 2)))}
+            errs = [(float(np.sqrt(np.mean((y - ((1 - w) * p + w * pa)) ** 2))), float(w)) for w in np.linspace(0, 1, 11)]
+            out["blend_" + name] = {"rmse": min(errs)[0], "analog_weight": min(errs)[1]}
+            for band, d in out["by_age"].items():
+                m = bands == band
+                d[name] = float(np.sqrt(np.mean((y[m] - p[m]) ** 2)))
     return out
 
 
@@ -527,7 +607,7 @@ def predict_next(z, next_year, blend_w=0.5, k=60, rookie=None, counts=None, tren
     rg = Trend().fit(Xtr, ytr)
     an = Analog(k=k).fit(Xtr, ytr, mtr)
     teams = [t for t, s in h.items() if s[-1][0] >= next_year - 3]
-    X, X2, X3, bands, lcs, ages = [], [], [], [], [], []
+    X, X2, X3, X4, bands, lcs, ages = [], [], [], [], [], [], []
     for t in teams:
         ser = h[t]
         age = age_at(ser[-1][0], rookie_of(t, ser, rookie, first_year))
@@ -536,6 +616,7 @@ def predict_next(z, next_year, blend_w=0.5, k=60, rookie=None, counts=None, tren
             X2.append(features_v2(t, ser, age, counts))
             if stats is not None:
                 X3.append(features_v3(t, ser, age, counts, stats))
+                X4.append(features_v4(t, ser, age, counts, stats))
         bands.append(age_band(age)); lcs.append(min(len(ser), 3))
     X = np.array(X)
     pr = rg.predict(X)
@@ -553,7 +634,13 @@ def predict_next(z, next_year, blend_w=0.5, k=60, rookie=None, counts=None, tren
         p3 = Trend3().fit(*build_pairs_v3(h, counts, stats, rookie, first_year)).predict(np.array(X3))
     elif trend == "trend3":
         raise ValueError("trend3 needs per-season match counts and season stats (counts=..., stats=...)")
-    base = p3 if trend == "trend3" else p2 if trend == "trend2" else pr
+    extra = {}
+    if counts is not None and stats is not None:
+        for name, (_, kal) in EXTRA.items():
+            extra[name] = fit_extra(name, h, counts, stats, rookie, first_year).predict(np.array(X4 if kal else X3))
+    elif trend in EXTRA:
+        raise ValueError(trend + " needs per-season match counts and season stats (counts=..., stats=...)")
+    base = extra[trend] if trend in EXTRA else p3 if trend == "trend3" else p2 if trend == "trend2" else pr
     mean = (1 - blend_w) * base + blend_w * pa
     out = {}
     for i, t in enumerate(teams):
@@ -596,6 +683,7 @@ def predict_next(z, next_year, blend_w=0.5, k=60, rookie=None, counts=None, tren
                   "ridge": float(pr[i]), "analog": float(pa[i]), "analog_edge": edge,
                   **({"trend2": float(p2[i]), "sd_analog": sd_an, "sd2": float(sd2[i])} if p2 is not None else {}),
                   **({"trend3": float(p3[i])} if p3 is not None else {}),
+                  **{name: float(p[i]) for name, p in extra.items()},
                   "age": ages[i], "analog_pool": {"age_band": bands[i], "history": ("3+" if lcs[i] == 3 else str(lcs[i])),
                                                   "n": int(pool_n), "level": int(level)},
                   "history": [[a, round(v, 2)] for a, v in h[t][-6:]], "analogs": analogs,

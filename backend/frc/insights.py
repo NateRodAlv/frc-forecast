@@ -6,7 +6,9 @@ from . import forecast, ratings, score, simulate, stage_blend
 # (key, label, share of teams at or above this tier). Based on the rank of the preseason forecast.
 TIERS = [("elite", "Elite", 0.05), ("contender", "Contender", 0.20), ("solid", "Solid", 0.50), ("developing", "Developing", 1.0)]
 FORECASTERS = [("persist", "Same as last year", False, None), ("trend", "Trend model", False, "blend"),
-               ("trend2", "Trend v2", True, "blend2"), ("trend3", "Trend v3", True, "blend3")]
+               ("trend2", "Trend v2", True, "blend2"), ("trend3", "Trend v3", True, "blend3"),
+               ("trend4", "Trend v4 (v3 + neural net)", True, "blend_trend4"), ("trend4k", "Trend v4 + Kalman", True, "blend_trend4k"),
+               ("net", "Neural net", True, "blend_net"), ("boost", "Boosted trees", True, "blend_boost")]
 MIN_MATCHES = 8
 
 
