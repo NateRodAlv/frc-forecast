@@ -692,7 +692,7 @@ async function viewComparison() {
     h("h1", {}, "Model comparison"),
     h("p", { class: "muted" }, `Walk-forward, pre-match probabilities · ${(data.years || []).join(", ")} · refreshed ${data.generated ? new Date(data.generated).toLocaleString() : "–"}`),
     h("div", { class: "row" }, h("span", { class: "pill " + (data.status === "complete" ? "up" : "") }, statusLabel),
-      h("span", { class: "muted small" }, `${(scope.joined_matches || 0).toLocaleString()} shared matches · ${(scope.events || 0).toLocaleString()} events · ${(scope.coverage_pct * 100 || 0).toFixed(1)}% FRC prediction coverage`),
+      h("span", { class: "muted small" }, `${(scope.joined_matches || 0).toLocaleString()} shared matches · ${(scope.events || 0).toLocaleString()} events · ${(scope.coverage_pct * 100 || 0).toFixed(1)}% joined-match coverage`),
       h("a", { href: "data/comparison_matches.csv", download: "frc-forecast-statbotics-matches.csv" }, "Download matched predictions")),
     data.message ? h("div", { class: "card" }, h("p", { class: "muted" }, data.message)) : null,
     h("h2", {}, "Overall results"),
