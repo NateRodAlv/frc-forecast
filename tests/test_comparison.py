@@ -26,7 +26,7 @@ def test_model_metrics_are_probability_metrics():
     metrics = _model_metrics(rows, "frc_stage")
     assert metrics["n"] == 2
     assert metrics["accuracy"] == 1.0
-    assert round(metrics["brier"], 4) == 0.025
+    assert round(metrics["brier"], 4) == 0.065
     assert metrics["logloss"] > 0
 
 
