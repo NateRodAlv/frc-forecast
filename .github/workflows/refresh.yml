@@ -34,12 +34,19 @@ jobs:
           path: |
             data/cache
             data/replay_cache
+            data/statbotics_cache
+            data/comparison_cache
           key: tba-cache-${{ github.run_id }}
           restore-keys: tba-cache-
       - name: Build model + site data
         env:
           TBA_KEY: ${{ secrets.TBA_KEY }}
         run: python backend/run.py --target-year ${{ vars.TARGET_YEAR || '2027' }} --nsims 400
+      - name: Build paired FRC Forecast vs. Statbotics comparison
+        env:
+          TBA_KEY: ${{ secrets.TBA_KEY }}
+          TARGET_YEAR: ${{ vars.TARGET_YEAR || '2027' }}
+        run: python scripts/build_comparison.py --target-year ${{ vars.TARGET_YEAR || '2027' }} --bootstrap 5000
       - name: Export raw TBA responses for offline model tuning (manual runs only)
         # Only public TBA response bodies (data/cache/*.json). The API key is sent as a request header and never
         # written to disk, and the .etag files are left out. Download "tba-cache" from the run's summary page.
