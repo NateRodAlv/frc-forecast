@@ -566,6 +566,156 @@ async function viewScorecard() {
   app.replaceChildren(...parts.filter(Boolean));
 }
 
+
+async function viewComparison() {
+  app.replaceChildren(h("h1", {}, "Model comparison"), h("p", { class: "muted" }, "Loading the paired match-by-match benchmark…"));
+  let data;
+  try {
+    const response = await fetch("data/comparison.json");
+    if (!response.ok) throw new Error("comparison.json " + response.status);
+    data = await response.json();
+  } catch (err) {
+    app.replaceChildren(h("h1", {}, "Model comparison"),
+      h("div", { class: "card" }, h("p", { class: "muted" }, "The comparison has not been generated yet. It is built by the GitHub Actions refresh workflow.")));
+    return;
+  }
+
+  const models = data.models || {};
+  const fmt = (m, key, digits = 4) => m && m[key] != null ? (key === "accuracy" || key === "ece" ? pct(m[key], 2) : m[key].toFixed(digits)) : "–";
+  const modelOrder = [
+    ["frc_stage", "FRC Forecast · season-stage blend"],
+    ["frc_current", "FRC Forecast · rating blend"],
+    ["statbotics_epa", "Statbotics · EPA"],
+  ];
+  const cards = modelOrder.map(([key, label]) => {
+    const m = models[key] || {};
+    return h("div", { class: "card stat" }, h("b", {}, label),
+      h("div", { class: "grid" },
+        h("div", {}, h("span", { class: "muted small" }, "Accuracy"), h("b", {}, fmt(m, "accuracy") )),
+        h("div", {}, h("span", { class: "muted small" }, "Brier"), h("b", {}, fmt(m, "brier"))),
+        h("div", {}, h("span", { class: "muted small" }, "Log loss"), h("b", {}, fmt(m, "logloss")))),
+      h("p", { class: "muted small" }, `${(m.n || 0).toLocaleString()} shared matches · ECE ${fmt(m, "ece")}`));
+  });
+
+  const pairedNames = {
+    frc_stage_vs_statbotics: "Season-stage blend vs. Statbotics",
+    frc_current_vs_statbotics: "Rating blend vs. Statbotics",
+  };
+  const pairedRows = Object.entries(data.paired || {}).map(([key, metrics]) => ({
+    comparison: pairedNames[key] || key,
+    accuracy: metrics.accuracy,
+    brier: metrics.brier,
+    logloss: metrics.logloss,
+  }));
+  const differenceText = (v, metric) => {
+    if (!v) return "–";
+    const scale = metric === "accuracy" ? 100 : 1;
+    const unit = metric === "accuracy" ? " pp" : "";
+    return `${(v.delta * scale > 0 ? "+" : "")}${(v.delta * scale).toFixed(metric === "accuracy" ? 2 : 4)}${unit} [${(v.ci_low * scale).toFixed(metric === "accuracy" ? 2 : 4)}, ${(v.ci_high * scale).toFixed(metric === "accuracy" ? 2 : 4)}]`;
+  };
+  const pairedTable = table([
+    { label: "Paired comparison", left: true, render: (r) => r.comparison },
+    { label: "Accuracy Δ", tip: "FRC Forecast minus Statbotics; positive favours FRC", render: (r) => differenceText(r.accuracy, "accuracy") },
+    { label: "Brier Δ", tip: "FRC Forecast minus Statbotics; negative favours FRC", render: (r) => differenceText(r.brier, "brier") },
+    { label: "Log loss Δ", tip: "FRC Forecast minus Statbotics; negative favours FRC", render: (r) => differenceText(r.logloss, "logloss") },
+  ], pairedRows);
+
+  const yearRows = (data.by_year || []).map((row) => ({
+    year: row.year, n: row.metrics.frc_stage?.n || row.metrics.statbotics_epa?.n || 0,
+    frcAcc: row.metrics.frc_stage?.accuracy, sbAcc: row.metrics.statbotics_epa?.accuracy,
+    frcBrier: row.metrics.frc_stage?.brier, sbBrier: row.metrics.statbotics_epa?.brier,
+    frcLoss: row.metrics.frc_stage?.logloss, sbLoss: row.metrics.statbotics_epa?.logloss,
+  }));
+  const yearTable = table([
+    { label: "Season", left: true, render: (r) => r.year },
+    { label: "Matches", render: (r) => r.n.toLocaleString() },
+    { label: "FRC accuracy", render: (r) => pct(r.frcAcc, 2) },
+    { label: "EPA accuracy", render: (r) => pct(r.sbAcc, 2) },
+    { label: "FRC Brier", render: (r) => r.frcBrier == null ? "–" : r.frcBrier.toFixed(4) },
+    { label: "EPA Brier", render: (r) => r.sbBrier == null ? "–" : r.sbBrier.toFixed(4) },
+    { label: "FRC log loss", render: (r) => r.frcLoss == null ? "–" : r.frcLoss.toFixed(4) },
+    { label: "EPA log loss", render: (r) => r.sbLoss == null ? "–" : r.sbLoss.toFixed(4) },
+  ], yearRows);
+
+  const splitLabels = {
+    qualification: "Qualification",
+    playoffs: "Playoffs",
+    early_event: "Early event (avg. team < 2 matches)",
+    mid_event: "Mid event (2–5 matches)",
+    late_event: "Late event (5+ matches)",
+  };
+  const splitRows = Object.entries(data.slices || {}).map(([key, item]) => ({
+    label: splitLabels[key] || key, n: item.n,
+    frcAcc: item.metrics?.frc_stage?.accuracy, sbAcc: item.metrics?.statbotics_epa?.accuracy,
+    frcLoss: item.metrics?.frc_stage?.logloss, sbLoss: item.metrics?.statbotics_epa?.logloss,
+    frcBrier: item.metrics?.frc_stage?.brier, sbBrier: item.metrics?.statbotics_epa?.brier,
+  }));
+  const splitTable = table([
+    { label: "Match subset", left: true, render: (r) => r.label },
+    { label: "Matches", render: (r) => (r.n || 0).toLocaleString() },
+    { label: "FRC accuracy", render: (r) => pct(r.frcAcc, 2) },
+    { label: "EPA accuracy", render: (r) => pct(r.sbAcc, 2) },
+    { label: "FRC Brier", render: (r) => r.frcBrier == null ? "–" : r.frcBrier.toFixed(4) },
+    { label: "EPA Brier", render: (r) => r.sbBrier == null ? "–" : r.sbBrier.toFixed(4) },
+    { label: "FRC log loss", render: (r) => r.frcLoss == null ? "–" : r.frcLoss.toFixed(4) },
+    { label: "EPA log loss", render: (r) => r.sbLoss == null ? "–" : r.sbLoss.toFixed(4) },
+  ], splitRows);
+
+  const calibrationModels = ["frc_stage", "statbotics_epa"];
+  const calStage = data.calibration?.frc_stage || [];
+  const calStat = data.calibration?.statbotics_epa || [];
+  const calRows = calStage.map((bin, i) => ({
+    range: bin.range, n: bin.n,
+    frcPred: bin.predicted, frcActual: bin.actual,
+    sbPred: calStat[i]?.predicted, sbActual: calStat[i]?.actual,
+  }));
+  const calTable = table([
+    { label: "Predicted range", left: true, render: (r) => r.range },
+    { label: "FRC cases", render: (r) => r.n },
+    { label: "FRC predicted", render: (r) => r.frcPred == null ? "–" : pct(r.frcPred, 1) },
+    { label: "FRC actual", render: (r) => r.frcActual == null ? "–" : pct(r.frcActual, 1) },
+    { label: "EPA predicted", render: (r) => r.sbPred == null ? "–" : pct(r.sbPred, 1) },
+    { label: "EPA actual", render: (r) => r.sbActual == null ? "–" : pct(r.sbActual, 1) },
+  ], calRows.filter((r) => r.n || calStat.some((b) => b.n)));
+
+  const scope = data.scope || {};
+  const statusLabel = data.status === "complete" ? "Complete" : data.status === "partial" ? "Partial data" : "Unavailable";
+  const notes = [
+    "The comparison joins exact TBA match keys and uses the same official matches, alliance colours, and results for every model.",
+    "All probabilities are pre-match. Qualification and elimination matches are shown separately; ties, offseason matches, missing probabilities, alliance mismatches and score mismatches are excluded.",
+    "Confidence intervals resample whole events, stratified by season. Each paired difference is FRC Forecast minus Statbotics on the same matches.",
+    "For accuracy, a positive difference favours FRC Forecast. For Brier and log loss, a negative difference favours FRC Forecast. An interval spanning zero does not establish a clear winner.",
+    "The FRC Forecast season-stage model is re-selected using only seasons before the replayed season. Statbotics uses its stored EPA match prediction. Historical predictions are not recalculated using final season ratings.",
+  ];
+  const failed = (data.failed_years || []).map((x) => `${x.year || "API"}: ${x.error}`).join(" · ");
+  app.replaceChildren(
+    h("h1", {}, "Model comparison"),
+    h("p", { class: "muted" }, `Walk-forward, pre-match probabilities · ${(data.years || []).join(", ")} · refreshed ${data.generated ? new Date(data.generated).toLocaleString() : "–"}`),
+    h("div", { class: "row" }, h("span", { class: "pill " + (data.status === "complete" ? "up" : "") }, statusLabel),
+      h("span", { class: "muted small" }, `${(scope.joined_matches || 0).toLocaleString()} shared matches · ${(scope.events || 0).toLocaleString()} events · ${(scope.coverage_pct * 100 || 0).toFixed(1)}% FRC prediction coverage`),
+      h("a", { href: "data/comparison_matches.csv", download: "frc-forecast-statbotics-matches.csv" }, "Download matched predictions")),
+    data.message ? h("div", { class: "card" }, h("p", { class: "muted" }, data.message)) : null,
+    h("h2", {}, "Overall results"),
+    h("p", { class: "muted small" }, "Every model below is scored on the same joined match set. Higher accuracy is better; lower Brier and log loss are better."),
+    h("div", { class: "grid" }, cards),
+    h("h2", {}, "Paired differences with 95% confidence intervals"),
+    h("p", { class: "muted small" }, "Event-cluster bootstrap, stratified by season. Deltas are FRC Forecast minus Statbotics. The interval is more useful than a tiny difference in headline accuracy."),
+    pairedTable,
+    h("h2", {}, "Year-by-year"),
+    yearTable,
+    h("h2", {}, "Qualification, playoffs and match stage"),
+    splitTable,
+    h("h2", {}, "Probability calibration"),
+    h("p", { class: "muted small" }, "For example, predictions around 70% should win close to 70% of the time. ECE is the weighted average calibration error."),
+    calTable,
+    h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "Method and exclusions"),
+      h("ul", {}, notes.map((note) => h("li", {}, note))),
+      h("p", { class: "muted small" }, `Exact key matches: ${(scope.exact_key_matches || 0).toLocaleString()}; missing Statbotics key: ${(scope.missing_statbotics_key || 0).toLocaleString()}; missing probability: ${(scope.missing_statbotics_probability || 0).toLocaleString()}; alliance mismatches: ${(scope.alliance_mismatches || 0).toLocaleString()}; score mismatches: ${(scope.score_mismatches || 0).toLocaleString()}.`),
+      failed ? h("p", { class: "neg small" }, "Source issues: " + failed) : null,
+      h("p", { class: "muted small" }, "Sources: ", link("https://statbotics.popcornpenguins.com/", "Statbotics"), " · ", link("https://www.thebluealliance.com/", "The Blue Alliance"), "." ))
+  );
+}
+
 // ---------- router
 function route() {
   const [path] = location.hash.slice(1).split("?");
@@ -581,6 +731,7 @@ function route() {
     else if (seg[0] === "predict") viewPredict();
     else if (seg[0] === "model") viewModel();
     else if (seg[0] === "scorecard") viewScorecard();
+    else if (seg[0] === "comparison") viewComparison();
     else viewRankings();
   } catch (err) { app.replaceChildren(h("p", { class: "neg" }, "Something went wrong: " + err.message)); console.error(err); }
 }
