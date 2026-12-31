@@ -27,15 +27,19 @@ BACKEND = ROOT / "backend"
 sys.path.insert(0, str(BACKEND))
 
 import run as backend_run  # noqa: E402
-from frc import compare, deep, pipeline, stage_blend  # noqa: E402
+from frc import compare, deep, pipeline, rivals, stage_blend  # noqa: E402
+from frc.tba import TBA  # noqa: E402
 from frc.compare import export_frc_replay_rows  # noqa: E402
 
 API_BASE = os.environ.get("STATBOTICS_API_BASE", "https://api-statbotics.popcornpenguins.com/v3").rstrip("/")
 API_CACHE = ROOT / "data" / "statbotics_cache"
 FRC_CACHE = ROOT / "data" / "comparison_cache"
+MATCH13_CACHE = ROOT / "data" / "match13_cache"
+# compared only on the matches each one covers, so a gap there does not shrink the main comparison
+OTHERS = {"tba": "The Blue Alliance predictions", "match13": "match13 xP"}
 SITE_DATA = ROOT / "site" / "data"
 PAGE_SIZE = 1000
-MODELS = ("frc_current", "frc_stage", "frc_kalman", "frc_state", "frc_gbm", "frc_mlp", "frc_deep", "statbotics_epa")
+MODELS = ("frc_current", "frc_stage", "frc_kalman", "frc_state", "frc_gbm", "frc_mlp", "frc_deep", "frc_phase", "statbotics_epa")
 LABELS = {
     "frc_current": "FRC Forecast — rating blend",
     "frc_stage": "FRC Forecast — season-stage blend",
@@ -44,12 +48,13 @@ LABELS = {
     "frc_gbm": "FRC Forecast — boosted-tree stacker",
     "frc_mlp": "FRC Forecast — plain neural stacker",
     "frc_deep": "FRC Forecast — six-robot neural net",
+    "frc_phase": "FRC Forecast — neural net + match phases",
     "statbotics_epa": "Statbotics — EPA",
 }
 CSV_FIELDS = [
     "year", "event", "match_key", "level", "week", "red_teams", "blue_teams",
-    "actual_red_win", "frc_current", "frc_stage", "frc_kalman", "frc_state", "frc_gbm", "frc_mlp", "frc_deep",
-    "statbotics_epa",
+    "actual_red_win", "frc_current", "frc_stage", "frc_kalman", "frc_state", "frc_gbm", "frc_mlp", "frc_deep", "frc_phase",
+    "statbotics_epa", "tba",
     "avg_team_matches_this_season", "avg_team_matches_at_event",
 ]
 
@@ -310,15 +315,15 @@ def active_models(rows, models=MODELS):
     return [m for m in models if rows and all(row.get(m) is not None for row in rows)]
 
 
-def _paired_event_bootstrap(rows, models, repetitions=5000, seed=20261230):
-    """Stratified event-cluster bootstrap. Returns FRC-minus-Statbotics deltas and 95% CIs."""
+def _paired_event_bootstrap(rows, models, repetitions=5000, seed=20261230, reference="statbotics_epa"):
+    """Stratified event-cluster bootstrap. Returns each model minus `reference` deltas and 95% CIs."""
     event_rows = defaultdict(list)
     by_year = defaultdict(list)
     for row in rows:
         event_rows[(row["year"], row["event"])].append(row)
     event_keys = sorted(event_rows)
     models = active_models(rows, models)
-    if not event_keys or "statbotics_epa" not in models:
+    if not event_keys or reference not in models:
         return {}
 
     stats = np.zeros((len(event_keys), len(models), 4), dtype=float)
@@ -336,8 +341,9 @@ def _paired_event_bootstrap(rows, models, repetitions=5000, seed=20261230):
             stats[idx, j, 3] = np.sum(-(y * np.log(q) + (1 - y) * np.log(1 - q)))
 
     rng = np.random.default_rng(seed)
-    other = models.index("statbotics_epa")
-    comparisons = [(f"{m}_vs_statbotics", i, other) for i, m in enumerate(models) if i != other]
+    other = models.index(reference)
+    suffix = "statbotics" if reference == "statbotics_epa" else reference
+    comparisons = [(f"{m}_vs_{suffix}", i, other) for i, m in enumerate(models) if i != other]
     deltas = {name: {"accuracy": [], "brier": [], "logloss": []} for name, _, _ in comparisons}
     for _ in range(max(100, repetitions)):
         chosen = []
@@ -354,7 +360,7 @@ def _paired_event_bootstrap(rows, models, repetitions=5000, seed=20261230):
         for metric, samples in comparisons_by_metric.items():
             low, high = np.quantile(np.asarray(samples), [0.025, 0.975])
             point_a = _model_metrics(rows, name.split("_vs_")[0])[metric]
-            point_b = _model_metrics(rows, "statbotics_epa")[metric]
+            point_b = _model_metrics(rows, reference)[metric]
             delta = point_a - point_b
             if metric == "accuracy":
                 verdict = "FRC Forecast favoured" if low > 0 else "Statbotics favoured" if high < 0 else "not separated"
@@ -368,6 +374,49 @@ def _paired_event_bootstrap(rows, models, repetitions=5000, seed=20261230):
 
 def _metrics_for_slice(rows, models):
     return {model: _model_metrics(rows, model) for model in models}
+
+
+def head_to_head(rows, models, bootstrap=5000):
+    """Every model against each other source, on the matches that source also predicted."""
+    out = []
+    for key, label in OTHERS.items():
+        part = [row for row in rows if row.get(key) is not None]
+        if len(part) < 100 or not models:
+            continue
+        everyone = tuple(models) + (key,)
+        metrics = _metrics_for_slice(part, everyone)
+        best = min((m for m in models if m.startswith("frc_")), key=lambda m: metrics[m]["logloss"], default=None)
+        paired = _paired_event_bootstrap(part, everyone, bootstrap, reference=key)
+        out.append({"key": key, "label": label, "n": len(part), "coverage": len(part) / len(rows),
+                    "events": len({(r["year"], r["event"]) for r in part}), "models": metrics, "best": best,
+                    "best_vs_source": paired.get(f"{best}_vs_{key}")})
+    return out
+
+
+def add_other_sources(rows, years, log=print):
+    """Attach TBA and match13 probabilities to the joined rows. Returns notes about sources that were left out."""
+    notes = []
+    try:
+        found = rivals.fetch_tba({row["event"] for row in rows}, TBA(), log=log)
+        for row in rows:
+            row["tba"] = found.get(row["match_key"])
+    except Exception as exc:                      # an extra source must never stop the comparison
+        notes.append(f"The Blue Alliance predictions unavailable ({type(exc).__name__})")
+        log(f"TBA predictions unavailable: {exc}")
+    key = os.environ.get("MATCH13_KEY")
+    if not key:
+        notes.append("match13 is not included: no MATCH13_KEY secret is set")
+        return notes
+    try:
+        found = {}
+        for year in years:
+            found.update(rivals.fetch_match13(year, key, MATCH13_CACHE, log=log))
+        for row in rows:
+            row["match13"] = found.get(row["match_key"])
+    except Exception as exc:
+        notes.append(f"match13 unavailable ({type(exc).__name__})")
+        log(f"match13 unavailable: {exc}")
+    return notes
 
 
 def build_summary(rows, coverage, requested_years, failed_years, bootstrap=5000):
@@ -410,6 +459,7 @@ def build_summary(rows, coverage, requested_years, failed_years, bootstrap=5000)
         "models": _metrics_for_slice(rows, models),
         "labels": {model: LABELS[model] for model in models},
         "paired": _paired_event_bootstrap(rows, MODELS, bootstrap),
+        "head_to_head": head_to_head(rows, models, bootstrap),
         "by_year": by_year,
         "slices": slices,
         "calibration": {model: _calibration(rows, model) for model in models},
@@ -475,7 +525,9 @@ def main():
                 print(f"Statbotics {year}: unavailable ({exc})", flush=True)
 
         joined, coverage = join_predictions(frc_rows, statbotics_rows)
+        notes = add_other_sources(joined, years, log=lambda *items: print(*items, flush=True)) if joined else []
         summary = build_summary(joined, coverage, years, failed_years, args.bootstrap)
+        summary["left_out"] = notes
         if not joined:
             summary["message"] = "No common match predictions were available. The comparison will populate after the source data is reachable."
         write_match_csv(joined, csv_path)

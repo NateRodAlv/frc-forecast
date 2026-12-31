@@ -12,7 +12,7 @@ from collections import Counter, defaultdict, deque
 
 import numpy as np
 
-from . import ratings, stage_blend
+from . import phases, ratings, stage_blend
 from .kalman import Kalman
 
 RATERS = ("elo", "epa_seeded", "pridge_seeded", "dpr_seeded", "ropr", "bt")     # per-team numbers, besides the Kalman filter's
@@ -137,7 +137,8 @@ def team_table(data, params=None):
         p = params.get(name) or (ratings.GRID.get(name) or ratings.GRID_SEEDED[name])[0]
         extra.append(_rater_strengths(data, name, p, keys))
     T = np.concatenate([T] + [e[:, :, None] for e in extra], axis=2)
-    return {"keys": keys, "year": np.array(years), "won": np.array([np.nan if w is None else w for w in won]),
+    ph_teams, ph_anti = phases.team_phases(data, keys, kp)
+    return {"phase": ph_teams, "phase_anti": ph_anti, "keys": keys, "year": np.array(years), "won": np.array([np.nan if w is None else w for w in won]),
             "teams": T, "ctx": np.array(C, dtype=np.float32), "anti": np.array(A, dtype=np.float32)}
 
 
@@ -222,6 +223,12 @@ class Net:
         return self
 
 
+def with_phases(table, skip):
+    """The same table and skip inputs with the match-phase ratings added."""
+    return ({**table, "teams": np.concatenate([table["teams"], table["phase"]], axis=2)},
+            np.concatenate([skip, table["phase_anti"]], axis=1))
+
+
 def fit_predict(table, skip, train_mask, pred_mask, seeds=3, **kw):
     """Train on `train_mask` rows (ties dropped), return red-win probabilities for `pred_mask` rows."""
     tr = train_mask & ~np.isnan(table["won"])
@@ -244,7 +251,8 @@ def fit_predict(table, skip, train_mask, pred_mask, seeds=3, **kw):
 
 # ---------------------------------------------------------------- walk-forward evaluation of every in-season approach
 INSEASON = [("stage", "Season-stage blend"), ("state", "Blend + Kalman state"), ("gbm", "Boosted-tree stacker"),
-            ("mlp", "Plain neural stacker"), ("deep", "Six-robot neural net")]
+            ("mlp", "Plain neural stacker"), ("deep", "Six-robot neural net"),
+            ("phase", "Six-robot net + match phases")]
 TRAIN_SEASONS = 8          # each season's models learn from this many seasons before it
 
 
@@ -290,6 +298,13 @@ def season_predictions(table, skip, year, log=lambda *a: None):
                         max_iter=max(4, min(15, 1_500_000 // len(yy))), random_state=0).fit(z(X), yy)
     out["mlp"] = (net.predict_proba(z(Xp))[:, 1] + 1 - net.predict_proba(z(Xm))[:, 1]) / 2
     out["deep"] = fit_predict(table, skip, tr, te, seeds=2, epochs=max(5, min(14, 1_200_000 // int(tr.sum()))))
+    # NEW: the same net, also given the match-phase ratings. Only once most of its training matches have breakdowns
+    # (they start in 2015); learning those columns from mostly empty rows goes badly wrong.
+    if table["phase"][te].any() and table["phase"][tr, 0, -1].mean() > 0.5:
+        t2, s2 = with_phases(table, skip)
+        out["phase"] = fit_predict(t2, s2, tr, te, seeds=2, epochs=max(5, min(14, 1_200_000 // int(tr.sum()))))
+    else:
+        out["phase"] = out["deep"]
     log(f"  in-season models for {year}: trained on {int(tr.sum()):,} matches")
     return out
 
@@ -322,12 +337,12 @@ def evaluate(main, years, cache=None, log=lambda *a: None):
     table = team_table({**train, "seeds": main["seeds"]}, params)
     skip, _ = skip_inputs(table, train, main["all_preds"])
     keys = np.array(table["keys"])
-    code = b"".join((Path(__file__).parent / f).read_bytes() for f in ("deep.py", "kalman.py", "stage_blend.py", "ratings.py"))
+    code = b"".join((Path(__file__).parent / f).read_bytes() for f in ("deep.py", "kalman.py", "phases.py", "stage_blend.py", "ratings.py"))
     by_year, preds = {}, {}
     for year in sorted(years):
         upto = table["year"] <= year
         h = hashlib.sha256(code)
-        for part in (table["teams"][upto], skip[upto], table["won"][upto]):
+        for part in (table["teams"][upto], table["phase"][upto], skip[upto], table["won"][upto]):
             h.update(np.ascontiguousarray(part).tobytes())
         f = Path(cache) / f"inseason_{year}.json" if cache else None
         saved = json.loads(f.read_text()) if f and f.exists() else {}

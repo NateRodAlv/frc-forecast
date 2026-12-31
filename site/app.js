@@ -602,7 +602,7 @@ async function viewComparison() {
   const names = {
     frc_current: "Rating blend", frc_stage: "Season-stage blend", frc_kalman: "Kalman filter (NEW)",
     frc_state: "Blend + Kalman state (NEW)", frc_gbm: "Boosted-tree stacker (NEW)", frc_mlp: "Plain neural stacker (NEW)",
-    frc_deep: "Six-robot neural net (NEW)", statbotics_epa: "Statbotics · EPA",
+    frc_deep: "Six-robot neural net (NEW)", frc_phase: "Neural net + match phases (NEW)", statbotics_epa: "Statbotics · EPA",
   };
   const keys = Object.keys(models);
   const ours = keys.filter((k) => k !== "statbotics_epa");
@@ -635,6 +635,24 @@ async function viewComparison() {
     { label: "Brier Δ", tip: "FRC Forecast minus Statbotics; negative favours FRC", render: (r) => differenceText(r.brier, "brier") },
     { label: "Log loss Δ", tip: "FRC Forecast minus Statbotics; negative favours FRC", render: (r) => differenceText(r.logloss, "logloss") },
   ], pairedRows);
+
+  // other sources are scored only on the matches they also predicted
+  const sourceNames = { tba: "The Blue Alliance", match13: "match13 · xP" };
+  const headToHead = (data.head_to_head || []).flatMap((x) => {
+    const names2 = { ...names, ...sourceNames };
+    const d = x.best_vs_source;
+    return [
+      h("h2", {}, "Head-to-head: " + (sourceNames[x.key] || x.label)),
+      h("p", { class: "muted small" }, `${x.n.toLocaleString()} shared matches at ${x.events.toLocaleString()} events (${pct(x.coverage, 1)} of the matches above).` +
+        (d ? ` ${names[x.best]} minus ${sourceNames[x.key]}: log loss ${differenceText(d.logloss, "logloss")}, accuracy ${differenceText(d.accuracy, "accuracy")} (95% interval).` : "")),
+      table([
+        { label: "Model", left: true, render: (k) => names2[k] || k },
+        { label: "Accuracy", render: (k) => fmt(x.models[k], "accuracy") },
+        { label: "Brier", render: (k) => fmt(x.models[k], "brier") },
+        { label: "Log loss", render: (k) => fmt(x.models[k], "logloss") },
+      ], Object.keys(x.models).sort((a, b) => x.models[a].logloss - x.models[b].logloss)),
+    ];
+  });
 
   const yearRows = (data.by_year || []).map((row) => ({
     year: row.year, n: row.metrics[best]?.n || row.metrics.statbotics_epa?.n || 0,
@@ -717,6 +735,8 @@ async function viewComparison() {
     h("h2", {}, "Paired differences with 95% confidence intervals"),
     h("p", { class: "muted small" }, "Event-cluster bootstrap, stratified by season. Deltas are FRC Forecast minus Statbotics. The interval is more useful than a tiny difference in headline accuracy."),
     pairedTable,
+    ...headToHead,
+    (data.left_out || []).length ? h("p", { class: "muted small" }, data.left_out.join(" · ")) : null,
     h("h2", {}, "Year-by-year"),
     h("p", { class: "muted small" }, `"FRC" in the tables below is the ${names[best] || best}.`),
     yearTable,
@@ -729,7 +749,7 @@ async function viewComparison() {
       h("ul", {}, notes.map((note) => h("li", {}, note))),
       h("p", { class: "muted small" }, `Exact key matches: ${(scope.exact_key_matches || 0).toLocaleString()}; missing Statbotics key: ${(scope.missing_statbotics_key || 0).toLocaleString()}; missing probability: ${(scope.missing_statbotics_probability || 0).toLocaleString()}; alliance mismatches: ${(scope.alliance_mismatches || 0).toLocaleString()}; score mismatches: ${(scope.score_mismatches || 0).toLocaleString()}.`),
       failed ? h("p", { class: "neg small" }, "Source issues: " + failed) : null,
-      h("p", { class: "muted small" }, "Sources: ", link("https://statbotics.popcornpenguins.com/", "Statbotics"), " · ", link("https://www.thebluealliance.com/", "The Blue Alliance"), "." ))
+      h("p", { class: "muted small" }, "Sources: ", link("https://statbotics.popcornpenguins.com/", "Statbotics"), " · ", link("https://www.thebluealliance.com/", "The Blue Alliance"), " · ", link("https://www.match13.com/", "match13"), "." ))
   ].filter(Boolean));
 }
 

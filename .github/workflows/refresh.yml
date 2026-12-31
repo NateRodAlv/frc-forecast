@@ -36,6 +36,7 @@ jobs:
             data/replay_cache
             data/statbotics_cache
             data/comparison_cache
+            data/match13_cache
           key: tba-cache-${{ github.run_id }}
           restore-keys: tba-cache-
       - name: Build model + site data
@@ -46,6 +47,7 @@ jobs:
         env:
           TBA_KEY: ${{ secrets.TBA_KEY }}
           TARGET_YEAR: ${{ vars.TARGET_YEAR || '2027' }}
+          MATCH13_KEY: ${{ secrets.MATCH13_KEY }}
         run: python scripts/build_comparison.py --target-year ${{ vars.TARGET_YEAR || '2027' }} --bootstrap 5000 --frc-rows data/comparison_cache/frc_rows.json
       - name: Export raw TBA responses for offline model tuning (manual runs only)
         # Only public TBA response bodies (data/cache/*.json). The API key is sent as a request header and never
@@ -66,6 +68,7 @@ jobs:
             data/replay_cache
             data/statbotics_cache
             data/comparison_cache
+            data/match13_cache
           key: tba-cache-${{ github.run_id }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

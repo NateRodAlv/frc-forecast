@@ -189,7 +189,7 @@ def test_tba_parsing_with_schema_shaped_fixtures(monkeypatch, tmp_path):
         "/events/2027": [{"key": "2027chcmp", "year": 2027, "name": "Dist Event", "event_type": 1, "district": {"abbreviation": "chs"},
                           "start_date": "2027-03-05", "end_date": "2027-03-07", "week": 1, "country": "USA", "state_prov": "VA"}],
         "/event/2027chcmp/teams/keys": ["frc1", "frc2"],
-        "/event/2027chcmp/matches/simple": [{"key": "2027chcmp_qm1", "comp_level": "qm", "set_number": 1, "match_number": 1, "time": 1, "predicted_time": 2,
+        "/event/2027chcmp/matches": [{"key": "2027chcmp_qm1", "comp_level": "qm", "set_number": 1, "match_number": 1, "time": 1, "predicted_time": 2,
             "alliances": {"red": {"team_keys": ["frc1", "frc2", "frc3"], "score": -1}, "blue": {"team_keys": ["frc4", "frc5", "frc6"], "score": 70}}}],
         "/teams/2027/0": [{"team_number": 1, "nickname": "A", "rookie_year": 2000, "state_prov": "VA", "country": "USA"}],
     }
@@ -546,3 +546,40 @@ def test_net_gradient_matches_finite_difference():
         down = loss()
         net.p[name][i] = old
         assert abs((up - down) / 2e-6 - grad[name][i]) < 1e-5, name
+
+
+def test_match_phases_map_every_season_to_four_numbers():
+    from frc import phases
+    b2024 = {"autoPoints": 20, "teleopPoints": 50, "endGameTotalStagePoints": 10, "foulPoints": 5}
+    b2026 = {"totalAutoPoints": 60, "totalTeleopPoints": 240, "endGameTowerPoints": 20, "foulPoints": 0}
+    assert phases.extract(b2024) == [20, 40, 10, 5]
+    assert phases.extract(b2026) == [60, 220, 20, 0]
+    assert phases.extract({"adjustPoints": 0}) is None
+    assert phases.of_match({"red": b2024, "blue": None}) is None
+
+
+def test_match_phase_ratings_use_only_earlier_matches():
+    from frc import phases, ratings, synth
+    data = synth.make_dataset(n_teams=120, years=range(2016, 2018))
+    for ms in data["matches"].values():
+        for m in ms:
+            m["sb"] = {s: [m[k] * 0.3, m[k] * 0.5, m[k] * 0.2, 0.0] for s, k in (("red", "rs"), ("blue", "bs"))}
+    keys = [m["key"] for _, _, m in ratings.chronological_matches(data)]
+    params = ratings.GRID["kalman"][0]
+    teams, anti = phases.team_phases(data, keys, params)
+    assert teams.shape == (len(keys), 6, 9) and anti.shape == (len(keys), 4) and np.abs(anti).sum() > 0
+    half = {**data, "events": [e for e in data["events"] if e["year"] == 2016]}
+    early, _ = phases.team_phases(half, keys, params)
+    n = sum(k.startswith("2016") for k in keys)
+    np.testing.assert_allclose(early[:n], teams[:n], rtol=1e-5, atol=1e-6)
+
+
+def test_other_prediction_sources_are_read_as_red_win_chances():
+    from frc import rivals
+    tba = {"match_predictions": {"qual": {"a_qm1": {"prob": 0.8, "winning_alliance": "blue"},
+                                          "a_qm2": {"prob": 0.6, "winning_alliance": "red"}}, "playoff": None}}
+    got = rivals.tba_probabilities(tba)
+    assert abs(got["a_qm1"] - 0.2) < 1e-9 and got["a_qm2"] == 0.6 and rivals.tba_probabilities(None) == {}
+    m13 = {"events": [{"key": "2025x", "matches": [{"key": "2025x_qm1", "pred": {"winProb": 0.7}},
+                                                   {"key": "2025x_qm2", "unplayed": True, "pred": {"winProb": 0.1}}]}]}
+    assert rivals.match13_probabilities(m13) == {"2025x_qm1": 0.7}

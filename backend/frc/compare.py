@@ -4,7 +4,8 @@ import math
 
 from . import ratings, stage_blend
 
-EXTRA_MODELS = {"frc_kalman": None, "frc_state": "state", "frc_gbm": "gbm", "frc_mlp": "mlp", "frc_deep": "deep"}
+EXTRA_MODELS = {"frc_kalman": None, "frc_state": "state", "frc_gbm": "gbm", "frc_mlp": "mlp", "frc_deep": "deep",
+                "frc_phase": "phase"}
 
 
 def comparison_years(target):

@@ -12,6 +12,8 @@ from pathlib import Path
 
 import requests
 
+from . import phases
+
 BASE = "https://www.thebluealliance.com/api/v3"
 CACHE = Path(__file__).resolve().parents[2] / "data" / "cache"
 
@@ -86,7 +88,9 @@ class TBA:
 
     def event_matches(self, ev_key):
         out = []
-        for m in self.get(f"/event/{ev_key}/matches/simple") or []:
+        # score breakdowns (match phases) exist from 2015 and only in the full response
+        full = ev_key[:4].isdigit() and int(ev_key[:4]) >= phases.FIRST_YEAR
+        for m in self.get(f"/event/{ev_key}/matches" + ("" if full else "/simple")) or []:
             red, blue = m["alliances"]["red"], m["alliances"]["blue"]
             rt = [tnum(t) for t in red["team_keys"]]
             bt = [tnum(t) for t in blue["team_keys"]]
@@ -98,6 +102,7 @@ class TBA:
                 "red": rt, "blue": bt,
                 "rs": red["score"] if red["score"] is not None and red["score"] >= 0 else None,
                 "bs": blue["score"] if blue["score"] is not None and blue["score"] >= 0 else None,
+                "sb": phases.of_match(m.get("score_breakdown")),
             })
         return out
 

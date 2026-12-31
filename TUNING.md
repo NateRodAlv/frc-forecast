@@ -161,3 +161,9 @@ less than 0.002, so the remaining error is mostly match-to-match noise given the
 Neural net, boosted trees, Trend v4 (v3 + net) and v4 + Kalman season-end state. Walk-forward RMSE 2015-18
 (end-to-end run): v3 .7434, v4 .7419, v4+Kalman .7424, net .7426, boost .7470. None clears the margin over v3, so v3
 still drives the forecast. They are listed on the Model page and scorecard.
+
+## 11. Match phases (`backend/frc/phases.py`)
+Auto, teleop, endgame and foul points from TBA score breakdowns (2015 on), one Kalman filter per phase. On the
+2015-19 data dump, giving these to the six-robot net (trained on 2015+, predicting 2017-19) moved log loss from
+.5449 to .5432 and accuracy from 72.5% to 72.5%: a very small gain. Trained on rows that mostly lack breakdowns it
+failed badly (2016 log loss 3.99), so the phase model is only used once most training matches have them.

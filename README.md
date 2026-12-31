@@ -56,6 +56,11 @@ which seasons are clean ("Tuning" column). Replay uses the actual event rosters 
 preseason); "made Worlds / DCMP" is judged by attendance, which ignores declines and waitlist moves; forecasts do **not** yet
 update as the target season is played.
 
+## Other prediction sources
+The comparison page scores The Blue Alliance's own match predictions (no setup needed) and, optionally, match13. For
+match13: make a free account on match13.com, create an API key, and add it as a repository secret named `MATCH13_KEY`
+(Settings -> Secrets and variables -> Actions). Only summary scores of match13 are published, not its match numbers.
+
 ## Newer models
 `backend/frc/kalman.py` (Kalman filter rating), `backend/frc/deep.py` (six-robot neural net and the other in-season
 stackers) and the extra forecasters in `backend/frc/forecast.py`. In-season models set match odds only. Every one is
