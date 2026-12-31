@@ -25,7 +25,8 @@ TBA responses are cached with ETags, so refreshes after the first mostly receive
 | Trend forecast | `backend/frc/forecast.py` | Each team = a "price series" of yearly strength z-scores. Ridge (mean reversion + momentum) blended with **analog matching**: finds other teams whose past trajectory had the same shape (slump → rebound, breakout, decline) and uses what they did next. Blend weight set by backtest. |
 | Simulate | `backend/frc/simulate.py` | Monte Carlo: quals → alliance selection → playoffs (best-of-3 single elim through 2022, double elim from 2023) → district/regional points → DCMP → Worlds slots |
 | Rules | `config/rules.json` | District slots, DCMP capacities, point values (2026 manual) |
-| Site | `site/` | Rankings, team pages, events, match predictor, advancement, model report |
+| Site | `site/` | Rankings, team pages, events, match predictor, event simulator, advancement, model report |
+| Play it yourself | `site/sim.js`, `site/simview.js` | Browser port of the event simulation: random or published quals schedule, rankings, alliance selection (pick for any alliance or let the computer), playoffs match by match, or 5,000 tournaments for odds. Nothing is sent to a server. |
 
 Local preview without a key: `python backend/run.py --synthetic && cd site && python -m http.server`
 (shows a "SYNTHETIC DEMO DATA" banner). Tests: `python -m pytest -q tests`.

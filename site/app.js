@@ -309,6 +309,7 @@ function viewEvent(key) {
   if (!e) return app.replaceChildren(h("h1", {}, "Event not found"));
   const ms = S.matches[key] || [];
   const parts = [h("h1", {}, e.name), h("p", { class: "muted" }, `${e.type}${e.district ? " · " + e.district : ""} · ${e.start} to ${e.end} · ${e.n_teams} teams`)];
+  if (eventRoster(e).length >= Sim.MIN_TEAMS) parts.push(h("p", {}, link(`#/simulate/${e.key}`, "Simulate this event yourself →")));
   if (e.sim) parts.push(...eventCharts(e));
   if (ms.length) parts.push(...playedSummary(ms));
   if (e.sim) {
@@ -766,6 +767,7 @@ function route() {
     else if (seg[0] === "event") viewEvent(seg[1]);
     else if (seg[0] === "advancement") viewAdvancement();
     else if (seg[0] === "predict") viewPredict();
+    else if (seg[0] === "simulate") viewSimulate(seg[1]);
     else if (seg[0] === "model") viewModel();
     else if (seg[0] === "scorecard") viewScorecard();
     else if (seg[0] === "comparison") viewComparison();

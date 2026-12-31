@@ -349,7 +349,8 @@ def main():
     ev_list = [{"key": e["key"], "name": e["name"], "type": e["type_name"], "district": e.get("district"),
                 "start": e["start"], "end": e["end"], "week": e.get("week"), "year": e["year"],
                 "country": e.get("country"), "n_teams": len(data["event_teams"].get(e["key"], [])),
-                "has_schedule": e["key"] in sched, "sim": season["events"].get(e["key"])}
+                "has_schedule": e["key"] in sched,
+                "teams": sorted(data["event_teams"].get(e["key"], [])), "sim": season["events"].get(e["key"])}
                for e in data["events"] if e["year"] >= (cur_year or a.target_year)]
     stage = sel.get("stage")
     meta = {"inseason_walk": inseason,

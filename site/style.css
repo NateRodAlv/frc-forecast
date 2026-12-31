@@ -84,3 +84,10 @@ td.flags{white-space:normal;max-width:300px;min-width:220px}
 @media(max-width:640px){.crow{grid-template-columns:minmax(80px,120px) 1fr 44px;gap:6px}.clabel .small{display:none}}
 th,td{padding-left:8px;padding-right:8px}
 td.flags.rankflags{min-width:330px}
+
+/* event simulator */
+button.secondary{background:var(--panel);color:var(--accent);border:1px solid var(--line)}
+textarea{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
+summary{cursor:pointer;font-weight:600}
+details .tablewrap{margin-top:10px;max-height:420px;overflow:auto}
+.card label{max-width:100%}
